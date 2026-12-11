@@ -12,6 +12,14 @@ If something breaks or doesn't work on your setup, please open an issue.
 
 ## Features
 
+At a glance:
+
+- **Pen double tap**: switch between the eraser and your tool.
+- **Pen long press + swipe**: undo (left), redo (right), colors (up), tools (down).
+- **Shape**: draw a circle, rectangle, triangle... by hand and get a clean one.
+- **Auto grid**: the grid of the Set Grid script in every drawing, automatically.
+- **Function plot**: type a function (or several, with names, derivatives and their crossings) and get a small plot.
+
 The pen gestures (double tap and long press) work only with a **pen** (stylus) and only when Excalidraw's **pen mode** is active. Touch and mouse behave as before, except while options mode (below) is on: then nothing reaches the drawing, fingers included.
 
 ### Double tap to toggle the eraser
@@ -35,7 +43,7 @@ Press and hold the pen on the canvas, without moving, for about half a second. S
 | Left | **Undo**, like Excalidraw's back arrow (or Ctrl+Z). Keep moving left to undo more, one step every few millimeters. |
 | Right | **Redo**, like the forward arrow. If you went left first, coming back to the right redoes what you just undid. |
 | Up | Opens the **colors**. |
-| Down | Nothing yet. |
+| Down | Opens the **tools** menu: the plugin's other features, **Function plot** and **Shape**. |
 
 A small number under the pen shows how many steps you have undone (−) or redone (+). Lift the pen to leave options mode. The dot the pen leaves when you start holding is removed, and it never shows up in the undo history.
 
@@ -45,6 +53,31 @@ The colors:
 - Keep swiping up onto a color and lift the pen, or lift it and then tap a color: the pen switches to it and the menu closes.
 - Tap anywhere else, or press Esc, to close the menu without drawing.
 - If you were using the eraser, picking a color also brings you back to your previous tool.
+
+The tools menu works the same way: a column of buttons appears below the pen (above it near the bottom of the screen). Keep swiping onto a button and lift the pen, or lift it and tap the button. **Function plot** opens the plot dialog, and the plot is drawn near where you held the pen. **Shape** turns your next stroke into a clean shape (see below).
+
+### Shape: turn a stroke into a clean shape
+
+1. With the pen tool selected, long press and swipe down, then pick **Shape**. A small label "Draw a shape in one stroke" appears.
+2. Draw the shape with **one** stroke, without lifting the pen.
+3. Lift the pen: the stroke is replaced by a clean shape, in the same color and about as thick as the ink.
+
+It recognizes:
+
+| You draw | You get |
+|---|---|
+| A round closed stroke | **Circle**, or **ellipse** (also tilted) |
+| Four sides with right angles | **Square** or **rectangle** (also tilted) |
+| A rhombus standing on a corner | **Diamond** |
+| Three, four, five or six corners | **Triangle**, quadrilateral, pentagon, hexagon |
+| An open, almost straight stroke | **Line** (nearly horizontal or vertical lines become exactly horizontal or vertical) |
+| A few open straight segments | The same segments, straightened |
+
+- It works for one stroke only: after that, the pen draws normally again. Pick Shape again for the next one.
+- Taps don't count, so a tap doesn't use it up. Tap the label or press Esc to cancel.
+- If the stroke doesn't look like any shape (a scribble, handwriting), it is kept as it is and a notice tells you.
+- One undo (Ctrl+Z or swipe left) brings back your hand-drawn stroke.
+- The shape is a normal Excalidraw element: you can move, resize and recolor it.
 
 ### Auto grid
 
@@ -63,7 +96,7 @@ Drawing functions by hand gets old fast. This draws a small, clean plot of a fun
 
 ![A function plot drawn in Excalidraw](img/function.png)
 
-1. In an Excalidraw drawing, open the command palette (Ctrl+P) and run **Excalidraw QoL: Insert function plot**. You can also give it a hotkey in Settings → Hotkeys.
+1. In an Excalidraw drawing, open the command palette (Ctrl+P) and run **Excalidraw QoL: Insert function plot**. You can also give it a hotkey in Settings → Hotkeys, or open it with the pen: long press, then swipe down (see [options mode](#long-press-for-options-swipe-menu)).
 2. Type the function in `f(x) =`, for example `sin(x) + x^2/4`.
 3. Type the range in `x =`, for example `(-2pi, 2pi)`.
 4. Press Enter.
@@ -83,6 +116,16 @@ The plot appears where your pen or mouse last was (or in the middle of the scree
 - labels for x0 and x1, the lowest and highest y, and the function itself.
 
 To draw several functions on the same axes, separate them with `;`, for example `sin(x); d(sin(x))`. The first one uses your pen color, the others the other preset colors, and each label has the color of its curve.
+
+With several functions you can also:
+
+- **Name them and use them in each other**: `f(x) = x^3 - 3x; g(x) = f(x - 1) + 2`. Names can come in any order, and each function can have its own variable (`h(t) = f(t)^2`). Names are not case sensitive. A function can't use itself, directly or through others.
+- **Draw derivatives with `'`**: `f(x) = sin(x); f'(x); f''(x)` draws the function, its first and its second derivative (up to `f'''`). `f'(2x)` is the derivative evaluated at 2x.
+- **See where they cross**: every crossing gets a dot with its coordinates, like `(2, 4)`. A curve jumping over another one (an asymptote or a step) is not a crossing. Points where two curves only touch without crossing are usually not found. With more than 10 crossings (for example `sin(x); cos(x)` over a long range) none are marked, to keep the plot readable.
+
+For example `f(x) = x^3 - 3x; f'(x)` on `(-2.5, 2.5)` draws the cubic, its derivative, and the two points where they meet.
+
+![A cubic and its derivative on the same axes, with their two crossings marked](img/function_mult.png)
 
 Everything is grouped, so you can move or resize it as one piece. The plot, its lines and its labels are always the same size on screen, whatever the zoom.
 
@@ -138,7 +181,7 @@ Calculus and more:
 Integrals and derivatives are computed numerically: the plot is accurate, but the plugin does not find formulas (no symbolic calculus). Sums can have at most 100000 terms.
 
 - Functions need parentheses: `sin(x)`, not `sinx` or `sin x`.
-- You can start with `y =` or `f(x) =` if you like, it is ignored.
+- You can start with `y =` if you like, it is ignored. Starting with a name, like `f(x) =`, names the function (see above): the label then shows `f(x) = ...` instead of `y = ...`.
 - Decimals use a dot: `0.5`, not `0,5`.
 - The range can be written as `(0, 2pi)`, `x = (0, 2pi)`, `[0, 2pi]` or `0, 2pi`.
 - Where the function is not defined (like `sqrt(x)` for negative x) the curve simply stops. Near vertical asymptotes (like `tan(x)` or `1/x`) the very tall parts are cut off.
@@ -213,6 +256,19 @@ Up to version 1.6 `longPressMs` and `maxMovementPx` were in `colorMenu`: they ar
 | `arcToDeg` | `15` | Where the half circle ends (right side). 0 is level with the pen tip. |
 | `swatchSizePx` | `38` | Diameter of each color circle. |
 
+### `commandMenu`
+
+| Setting | Default | What it does |
+|---|---|---|
+| `enabled` | `true` | Swiping down in options mode opens the tools menu. Set to `false` to turn that off. |
+
+### `shapes`
+
+| Setting | Default | What it does |
+|---|---|---|
+| `roughness` | `0` | Look of the shapes: `0` clean lines, `1` hand-drawn, `2` very hand-drawn (Excalidraw's "sloppiness"). |
+| `widthScale` | `2` | Line width of the shape = pen width × this. Excalidraw draws pen ink about twice as thick as shape lines with the same width, so 2 makes them look alike. |
+
 ### `autoGrid`
 
 | Setting | Default | What it does |
@@ -240,6 +296,8 @@ Up to version 1.6 `longPressMs` and `maxMovementPx` were in `colorMenu`: they ar
 | `axisWidthPx` | `1.5` | Thickness of the axes on screen. |
 | `curveWidthPx` | `2.5` | Thickness of the curve on screen. |
 | `arrowSizePx` | `8` | Size of the arrow tips of the axes on screen. |
+| `intersections` | `true` | With several curves, mark where they cross with a dot and the coordinates. |
+| `maxIntersections` | `10` | If there are more crossings than this, none are marked. |
 
 ## License
 

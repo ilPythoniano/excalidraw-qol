@@ -15,7 +15,8 @@ function fakeEl(tag="div"){const e={tag,children:[],classes:new Set(),listeners:
   find(k){if(e.classes.has(k))return e;for(const c of e.children){const r=c.find(k);if(r)return r}return null},
   all(k,out=[]){if(e.classes.has(k))out.push(e);e.children.forEach(c=>c.all(k,out));return out}};return e}
 const rendered=[];
-class Modal{constructor(app){this.app=app;this.contentEl=fakeEl();this.titleEl=fakeEl()}open(){this.onOpen()}close(){this.closed=true;this.onClose()}}class ItemView{}
+class Modal{constructor(app){this.app=app;this.contentEl=fakeEl();this.titleEl=fakeEl()}open(){Modal.opened.push(this);this.onOpen()}close(){this.closed=true;this.onClose()}}class ItemView{}
+Modal.opened=[];
 const obsidianStub={Plugin,Notice,Modal,ItemView,setIcon(el,name){el.icon=name},loadMathJax:async()=>{},renderMath:(src,display)=>{rendered.push(src);const e=fakeEl("mjx");e.text=src;return e},finishRenderMath:async()=>{}};
 Module._load=function(r,...a){return r==="obsidian"?obsidianStub:_load.call(this,r,...a)};
 const assert=require("assert");
@@ -23,8 +24,8 @@ let timers=[],now=0,tid=0;
 const runUntil=(t)=>{for(;;){timers.sort((a,b)=>a.at-b.at);const x=timers[0];if(!x||x.at>t)break;timers.shift();now=x.at;x.f()}now=t};
 global.window={setTimeout:(f,ms)=>{const id=++tid;timers.push({id,f,at:now+ms});return id},clearTimeout:(id)=>{timers=timers.filter(x=>x.id!==id)},innerWidth:1000,innerHeight:800};
 function el(){const e={children:[],classes:[],style:{},listeners:{},removed:false,
-  createDiv(o){const c=el();c.classes.push(o.cls);c.parent=e;e.children.push(c);return c},
-  createEl(tag,o){const c=el();c.tag=tag;c.classes.push(o.cls);c.attr=o.attr;c.parent=e;e.children.push(c);return c},
+  createDiv(o){const c=el();c.classes.push(...[].concat(o.cls));if(o.text)c.text=o.text;c.parent=e;e.children.push(c);return c},
+  createEl(tag,o){const c=el();c.tag=tag;c.classes.push(...[].concat(o.cls));c.attr=o.attr;c.parent=e;e.children.push(c);return c},
   addClass(k){e.classes.push(k)},toggleClass(k,on){e.classes=e.classes.filter(c=>c!==k);if(on)e.classes.push(k)},setText(x){e.text=x},
   addEventListener(t,f){e.listeners[t]=f},remove(){e.removed=true},
   contains(t){return t===e||e.children.some(c=>c.contains(t))},getBoundingClientRect:()=>({width:250,height:60})};return e}
@@ -77,7 +78,7 @@ const iDel=m.calls.findIndex(c=>c[0]==="scene"&&c[1].elements),iUp=m.calls.findI
 assert.ok(iDel>=0&&iUp>iDel,"dot deleted, then the stroke is ended");assert.equal(m.calls[iDel][1].captureUpdate,"NEVER");assert.equal(m.calls[iDel][1].storeAction,"update");
 assert.deepEqual(m.calls[iUp],["dispatch","pointerup",300,300]);assert.ok(m.p.opts,"our own pointerup does not end options mode");
 assert.deepEqual(m.els().map(e=>[e.id,e.isDeleted]),[["a",false],["d0",true]]);
-const hint=m.p.opts.hint;assert.deepEqual(hint.children.filter(c=>c.icon).map(c=>c.icon),["undo-2","redo-2","palette"]);
+const hint=m.p.opts.hint;assert.deepEqual(hint.children.filter(c=>c.icon).map(c=>c.icon),["undo-2","redo-2","palette","command"]);
 // swipe up -> colors around the long press point, icons gone
 m.ev("pointermove",620,302,280);assert.equal(m.p.menu,null,"20px: not yet");assert.ok(m.res.stopped,"moves don't reach the drawing");
 m.ev("pointermove",650,303,260);assert.ok(m.p.menu,"menu open");assert.ok(hint.removed);
@@ -129,9 +130,24 @@ m.ev("pointermove",700,400,300);assert.equal(m.p.opts.steps,0,"nothing to redo")
 {const h41=m.p.opts.hint;m.ev("pointerup",710,400,300);assert.equal(m.p.opts,null);assert.ok(h41.removed,"icons removed");assert.ok(m.res.stopped)}
 // 42 swipe right first = redo
 m=await mk(fd);m.hist.redo=1;lp(m);m.ev("pointermove",620,335,300);assert.equal(m.hist.redo,0);assert.equal(m.p.opts.steps,1);assert.equal(m.p.opts.count.text,"+1");
-// 43 swipe down: nothing for now; lifting without a swipe: nothing
-m=await mk(fd);m.hist.undo=1;lp(m);m.ev("pointermove",620,300,350);m.ev("pointermove",630,200,350);m.ev("pointerup",640,200,350);
-assert.equal(m.hist.undo,1);assert.equal(m.p.menu,null);assert.equal(m.p.opts,null);
+// 43 swipe down: tools menu below the pen; sideways moves after that don't undo; lifting elsewhere keeps it open
+m=await mk(fd);m.hist.undo=1;lp(m);m.ev("pointermove",620,300,320);assert.equal(m.p.menu,null,"20px: not yet");
+m.ev("pointermove",630,300,340);const cm=m.p.menu;assert.ok(cm&&cm.classes.includes("qol-cmd-menu"));assert.ok(m.p.opts.hint===null);
+assert.deepEqual(cm.children.map(c=>c.children[1].text),["Function plot","Shape"]);assert.equal(cm.children[1].children[0].icon,"shapes");assert.equal(cm.children[0].children[0].icon,"line-chart");
+assert.equal(cm.style.left,"300px");assert.equal(cm.style.top,"300px");assert.ok(parseFloat(cm.children[0].style.top)>0,"below the pen");
+m.ev("pointermove",640,200,350);m.ev("pointerup",650,200,350);assert.equal(m.hist.undo,1);assert.equal(m.p.opts,null);assert.ok(m.p.menu,"still open");
+// tapping the button opens the function plot dialog for this drawing, menu closed
+const before43=Modal.opened.length;cm.children[0].listeners.click({preventDefault(){}});
+assert.equal(Modal.opened.length,before43+1);assert.equal(Modal.opened.at(-1).view,m.view);assert.equal(m.p.menu,null);assert.ok(cm.removed);
+// lifting the pen on the button opens it too
+m=await mk(fd);lp(m);m.ev("pointermove",620,300,380);const cm2=m.p.menu;document.elementFromPoint=()=>cm2.children[0];
+m.ev("pointerup",650,300,380);document.elementFromPoint=()=>null;assert.equal(Modal.opened.at(-1).view,m.view);assert.equal(m.p.menu,null);
+// near the bottom edge: buttons above the pen
+m=await mk(fd);lp(m,300,780);m.ev("pointermove",620,300,815);assert.ok(parseFloat(m.p.menu.children[0].style.top)<0);
+// turned off: swipe down does nothing, no icon
+m=await mk(fd,{files:{"PLUGIN/settings.json":JSON.stringify({commandMenu:{enabled:false}})}});lp(m);
+assert.ok(!m.p.opts.hint.children.some(c=>c.icon==="command"));m.ev("pointermove",620,300,350);m.ev("pointerup",640,300,350);assert.equal(m.p.menu,null);
+// lifting without a swipe: nothing
 m=await mk(fd);lp(m);m.ev("pointerup",900,300,300);assert.equal(m.p.menu,null);assert.equal(m.p.opts,null);
 // 44 in options mode other pointers (a finger, the palm) don't reach the drawing either
 m=await mk(fd);lp(m);assert.equal(m.down(700,50,50,{pointerType:"touch",pointerId:2}),true);assert.ok(m.res.stopped);
@@ -184,6 +200,69 @@ const drawing=(path,{grid=false,loaded=true}={})=>{const file={path};const v={fi
  const d2=drawing("c.excalidraw.md",{loaded:false});m.app.workspace.leaves=[{view:d2}];m.app.workspace.trigger("file-open");m.p.onunload();d2.isLoaded=true;d2.textFileViewLoadedFile=d2.file;runUntil(25000);assert.equal(d2.ups.length,0)}
 console.log("OK: scenarios 49-55 (auto grid) passed");
 
+const nearS=(a,b,msg)=>assert.ok(Math.abs(a-b)<3,`${msg}: ${a} != ${b}`);
+// 56-61 shape: pick "Shape" in the tools menu, the next pen stroke becomes a clean shape
+const shapeEA=()=>{const r={els:{},view:null,style:{}};let id=0;
+  const add=(type)=>(x,y,w,h)=>{const k=type[0]+id++;r.els[k]={id:k,type,x,y,width:w,height:h,angle:0};return k};
+  const ea={style:r.style,reset(){},setView(v){r.view=v},addEllipse:add("ellipse"),addRect:add("rectangle"),addDiamond:add("diamond"),
+    addLine(pts){const k="l"+id++;r.els[k]={id:k,type:"line",pts};return k},getElement:(k)=>r.els[k]};
+  global.window.ExcalidrawAutomate={getAPI:()=>ea};return r};
+const ring=(cx,cy,rx,ry,n=80)=>Array.from({length:n+6},(_,i)=>[cx+rx*Math.cos(i/n*2*Math.PI),cy+ry*Math.sin(i/n*2*Math.PI)]);
+const pickShape=(m,x=300,y=300)=>{lp(m,x,y);m.ev("pointermove",620,x,y+40);m.ev("pointerup",630,x,y+40);m.p.menu.children[1].listeners.click({preventDefault(){}})};
+// draws one stroke: points in drawing units, the fake Excalidraw stores them on the new freedraw element
+const stroke=(m,t,pts,{strokeColor="#e03131",strokeWidth=2,groupIds=["g1"]}={})=>{m.down(t,100,100);const el=m.els().at(-1);
+  Object.assign(el,{x:0,y:0,points:pts,strokeColor,strokeWidth,opacity:100,groupIds,frameId:null});m.ev("pointermove",t+20,160,100);m.ev("pointerup",t+60,160,100);runUntil(t+200);return el};
+// 56 not on the pen tool: a notice, nothing armed
+{const mm=await mk({type:"eraser",lastActiveTool:fd});const n0=notices.length;pickShape(mm);assert.equal(mm.p.shape,null);assert.ok(notices.slice(n0).some(n=>n.includes("pen")))}
+// 57 circle: the stroke is replaced by an ellipse in one undo step, same color/width/group, clean look
+{const r=shapeEA();m=await mk(fd);pickShape(m);assert.ok(m.p.shape,"armed");const pill=m.p.shape.pill;assert.ok(pill.text.includes("Draw a shape"));
+ assert.equal(pill.style.left,"300px");
+ const s=stroke(m,1000,ring(500,400,60,60));assert.ok(pill.removed,"label gone when the pen touches");assert.equal(m.p.shape,null,"one stroke only");
+ const up=m.calls.filter(c=>c[0]==="scene").at(-1)[1];assert.equal(up.captureUpdate,"IMMEDIATELY");
+ assert.ok(up.elements.find(e=>e.id===s.id).isDeleted,"hand-drawn stroke deleted");const made=up.elements.at(-1);
+ assert.equal(made.type,"ellipse");nearS(made.width,120,"w");nearS(made.height,120,"h");nearS(made.x,440,"x");nearS(made.y,340,"y");
+ assert.deepEqual(made.groupIds,["g1"]);assert.equal(r.view,m.view);
+ assert.equal(r.style.strokeColor,"#e03131");assert.equal(r.style.strokeWidth,4,"pen width x2");assert.equal(r.style.roughness,0);assert.equal(r.style.backgroundColor,"transparent");
+ // 58 the next stroke is a normal stroke again
+ const n=m.calls.length;stroke(m,2000,ring(500,400,60,60));assert.equal(m.calls.length,n,"not converted")}
+// 59 rotated rectangle keeps its angle (0..2pi); triangle -> closed line; open stroke -> straight line
+{const r=shapeEA();m=await mk(fd);pickShape(m);
+ const rot=(pts,a)=>pts.map(([x,y])=>[x*Math.cos(a)-y*Math.sin(a),x*Math.sin(a)+y*Math.cos(a)]);
+ const box=[];for(const [a,b] of [[[0,0],[200,0]],[[200,0],[200,100]],[[200,100],[0,100]],[[0,100],[0,0]]])for(let i=0;i<30;i++)box.push([a[0]+(b[0]-a[0])*i/30,a[1]+(b[1]-a[1])*i/30]);box.push([0,0],[20,0]);
+ stroke(m,1000,rot(box,-0.5));let made=m.calls.filter(c=>c[0]==="scene").at(-1)[1].elements.at(-1);
+ assert.equal(made.type,"rectangle");nearS(made.width,200,"w");assert.ok(Math.abs(made.angle-(2*Math.PI-0.5))<0.02,"angle "+made.angle);
+ pickShape(m);const tri=[];for(const [a,b] of [[[0,0],[160,0]],[[160,0],[80,-130]],[[80,-130],[0,0]]])for(let i=0;i<30;i++)tri.push([a[0]+(b[0]-a[0])*i/30,a[1]+(b[1]-a[1])*i/30]);tri.push([0,0]);
+ stroke(m,3000,tri);made=m.calls.filter(c=>c[0]==="scene").at(-1)[1].elements.at(-1);assert.equal(made.type,"line");assert.equal(made.polygon,true);assert.equal(made.pts.length,4);
+ pickShape(m);stroke(m,5000,Array.from({length:40},(_,i)=>[i*5,i*0.2]));made=m.calls.filter(c=>c[0]==="scene").at(-1)[1].elements.at(-1);
+ assert.equal(made.type,"line");assert.equal(made.pts.length,2);nearS(made.pts[1][1],0,"snapped horizontal")}
+// 59b switched to the eraser before drawing: that stroke doesn't count, still waiting
+{shapeEA();m=await mk(fd);pickShape(m);m.view.excalidrawAPI.setActiveTool({type:"eraser"});const n=m.calls.length;stroke(m,1000,ring(500,400,60,60));
+ assert.ok(m.p.shape,"still armed");assert.ok(!m.calls.slice(n).some(c=>c[0]==="scene"&&c[1].captureUpdate==="IMMEDIATELY"))}
+// 60 not a shape (scribble): notice, the stroke stays
+{shapeEA();m=await mk(fd);pickShape(m);const n0=notices.length;const s=stroke(m,1000,Array.from({length:200},(_,i)=>[i*2+30*Math.sin(i/5),60*Math.sin(i/7)+20*Math.cos(i/3)]));
+ assert.ok(notices.slice(n0).some(n=>n.includes("no shape")));assert.ok(!s.isDeleted);assert.equal(m.p.shape,null)}
+// 61 a tap keeps waiting; Esc or tapping the label cancels
+{shapeEA();m=await mk(fd);pickShape(m);m.tap(1000,500,500);runUntil(1200);assert.ok(m.p.shape,"a tap is not the shape");
+ m.p.h.keydown({key:"Escape"});assert.equal(m.p.shape,null);
+ pickShape(m,300,300);const pill=m.p.shape.pill;pill.listeners.click({preventDefault(){}});assert.equal(m.p.shape,null);assert.ok(pill.removed)}
+// 62 recognizer on hand-drawn-like strokes (wobble, noise, pen going past the start), 20 random draws each
+{const {recognizeShape:RS}=P.math;let sd=1;const rnd=()=>{sd=(sd*16807)%2147483647;return sd/2147483647};
+ const poly=(vs,{noise=2,closed=true,per=40}={})=>{const o=[],rg=closed?[...vs,vs[0]]:vs;for(let i=0;i<rg.length-1;i++){const a=rg[i],b=rg[i+1];for(let k=0;k<per;k++){const q=k/per;o.push([a[0]+(b[0]-a[0])*q+(rnd()-.5)*noise,a[1]+(b[1]-a[1])*q+(rnd()-.5)*noise])}}
+   if(closed)for(let k=0;k<4;k++)o.push([rg[0][0]+(rg[1][0]-rg[0][0])*k/per,rg[0][1]+(rg[1][1]-rg[0][1])*k/per]);else o.push(rg.at(-1));return o};
+ const ell=(rx,ry,{rot=0,turns=1.06,wob=.04,noise=2}={})=>{const o=[],ph=rnd()*6;for(let i=0;i<150;i++){const q=ph+i/150*2*Math.PI*turns,k=1+wob*Math.sin(3*q+1),x=rx*k*Math.cos(q),y=ry*k*Math.sin(q);o.push([x*Math.cos(rot)-y*Math.sin(rot)+(rnd()-.5)*noise,x*Math.sin(rot)+y*Math.cos(rot)+(rnd()-.5)*noise])}return o};
+ const cases={circle:[()=>ell(80,80),"circle"],wobblyCircle:[()=>ell(80,75,{wob:.08,noise:4}),"circle"],overdrawnO:[()=>ell(40,60,{turns:1.3}),"ellipse"],
+  tiltedEllipse:[()=>ell(120,50,{rot:.6}),"ellipse"],square:[()=>poly([[0,0],[100,8],[94,106],[-6,98]],{noise:3}),"square"],
+  rect:[()=>poly([[0,0],[200,0],[200,90],[0,90]]),"rectangle"],triangle:[()=>poly([[0,0],[0,120],[150,120]],{noise:4}),"triangle"],
+  diamond:[()=>poly([[0,-60],[80,0],[0,60],[-80,0]]),"diamond"],pentagon:[()=>poly([0,1,2,3,4].map(i=>[100*Math.cos(i*1.2566-1.57),100*Math.sin(i*1.2566-1.57)])),"pentagon"],
+  trapezoid:[()=>poly([[0,0],[200,0],[150,90],[50,90]]),"quadrilateral"],line:[()=>poly([[0,0],[150,140]],{closed:false,noise:3}),"line"],
+  angle:[()=>poly([[0,0],[60,120],[120,0]],{closed:false}),"lines"],scribble:[()=>Array.from({length:200},(_,i)=>[i*2+30*Math.sin(i/5),60*Math.sin(i/7)+20*Math.cos(i/3)]),null],
+  dot:[()=>[[0,0],[1,1],[2,0]],null]};
+ for(const [k,[f,want]] of Object.entries(cases))for(let s=0;s<20;s++){sd=11+s*97;const r=RS(f());assert.equal(r?r.name:null,want,`${k} draw ${s}`)}
+ sd=5;const sq=RS(poly([[0,0],[100,0],[100,100],[0,100]]));assert.equal(sq.angle,0);assert.equal(sq.w,sq.h,"square: equal sides");
+ sd=5;const tr=RS(poly([[0,0],[173,100],[123,187],[-50,87]]));assert.ok(Math.abs(tr.angle-Math.PI/6)<0.03,"tilted rectangle keeps its angle");
+ sd=5;const ln=RS(poly([[0,0],[200,6]],{closed:false,noise:3}));assert.ok(Math.abs(ln.points[1][1]-ln.points[0][1])<1e-9,"almost flat line snaps flat")}
+console.log("OK: scenarios 56-62 (shape) passed");
+
 // 13 double tap area follows the zoom, within 8..30 px
 const dt=async(z,dy)=>{const m=await mk(fd,{zoom:z});m.tap(0,100,100);m.tap(200,100,100+dy);runUntil(1000);return tools(m).length===1};
 assert.ok(await dt(1,15)&&!await dt(1,17),"zoom 1: 16px");
@@ -195,7 +274,7 @@ console.log("OK: scenario 13 (zoom) passed");
 
 // 14 settings.json: created with all defaults when missing
 m=await mk(fd);const written=JSON.parse(m.adapter.files["PLUGIN/settings.json"]);
-assert.deepEqual(Object.keys(written),["doubleTap","optionsMode","colorMenu","autoGrid","tapDots","functionPlot"]);assert.equal(written.doubleTap.distance,16);assert.equal(written.colorMenu.swatchSizePx,38);
+assert.deepEqual(Object.keys(written),["doubleTap","optionsMode","colorMenu","commandMenu","shapes","autoGrid","tapDots","functionPlot"]);assert.equal(written.doubleTap.distance,16);assert.equal(written.colorMenu.swatchSizePx,38);
 // 15 partial / wrong-typed user file: user values kept, wrong types reset, missing keys added, unknown keys kept
 m=await mk(fd,{files:{"PLUGIN/settings.json":JSON.stringify({doubleTap:{distance:40,maxGapMs:"fast"},myNote:"hi"})}});
 const merged=JSON.parse(m.adapter.files["PLUGIN/settings.json"]);
@@ -214,7 +293,7 @@ m.tap(0,100,100);m.tap(200,100,100);runUntil(1000);assert.equal(tools(m).length,
 m=await mk(fd,{files:{"PLUGIN/settings.json":JSON.stringify({doubleTap:{enabled:false}})}});m.tap(0,100,100);m.tap(200,100,100);runUntil(1000);assert.equal(m.calls.length,0);
 m=await mk(fd,{files:{"PLUGIN/settings.json":JSON.stringify({optionsMode:{enabled:false}})}});lp(m);assert.equal(m.p.opts,null);assert.equal(m.calls.length,0);
 m=await mk(fd,{files:{"PLUGIN/settings.json":JSON.stringify({colorMenu:{enabled:false}})}});lp(m);assert.ok(m.p.opts);
-assert.deepEqual(m.p.opts.hint.children.filter(c=>c.icon).map(c=>c.icon),["undo-2","redo-2"],"no palette icon");m.ev("pointermove",650,300,240);assert.equal(m.p.menu,null);
+assert.deepEqual(m.p.opts.hint.children.filter(c=>c.icon).map(c=>c.icon),["undo-2","redo-2","command"],"no palette icon");m.ev("pointermove",650,300,240);assert.equal(m.p.menu,null);
 m=await mk(fd,{files:{"PLUGIN/settings.json":JSON.stringify({tapDots:{remove:false}})}});m.tap(0,100,100);m.tap(200,100,100);runUntil(1000);assert.equal(tools(m).length,1);assert.ok(m.els().every(e=>!e.isDeleted));
 // 19 long press time and swatch size from settings
 m=await mk(fd,{files:{"PLUGIN/settings.json":JSON.stringify({optionsMode:{longPressMs:900},colorMenu:{swatchSizePx:50}})}});m.down(0,300,300);runUntil(600);assert.equal(m.p.opts,null);runUntil(950);
@@ -262,9 +341,9 @@ pl=B(C("0"),0,1,{width:200,height:100,samples:50});near(pl.ylo,-1,"zero constant
 pl=B(C("x^2+10"),0,1,{width:200,height:100,samples:50});assert.equal(pl.xAxisAtZero,false);near(pl.xAxisY,100,"x axis at bottom");assert.equal(pl.yAxisX,0);
 assert.equal(F(10),"10");assert.equal(F(3.14159),"3.14");assert.equal(F(-1e-15),"0");assert.equal(F(123456),"1.2e+5");
 // 27 insertPlot drives ExcalidrawAutomate: grouped, on top, centered on pointer (or screen when pointer is off screen)
-const mkEA=(pointer)=>{const r={lines:[],arrows:[],texts:[],groups:[],added:null,style:{}};let id=0;
+const mkEA=(pointer)=>{const r={lines:[],arrows:[],texts:[],groups:[],dots:[],added:null,style:{}};let id=0;
   const ea={style:r.style,reset(){},setView(v){r.view=v},getViewLastPointerPosition:()=>pointer,measureText:(t)=>({width:t.length*8,height:16}),
-    addLine(pts){r.lines.push(pts);return "l"+id++},addArrow(pts,o){r.arrows.push([pts,o]);return "a"+id++},addText(x,y,t,o){r.texts.push([x,y,t,o]);return "t"+id++},
+    addLine(pts){r.lines.push(pts);return "l"+id++},addEllipse(x,y,w,h){r.dots.push([x+w/2,y+h/2,w,{...r.style}]);return "e"+id++},addArrow(pts,o){r.arrows.push([pts,o]);return "a"+id++},addText(x,y,t,o){r.texts.push([x,y,t,o]);return "t"+id++},
     addToGroup(ids){r.groups.push(ids)},async addElementsToView(...a){r.added=a;return true}};
   global.window.ExcalidrawAutomate={getAPI:(v)=>{r.apiView=v;return ea}};return r};
 m=await mk(fd);const view=m.p.findView(m.canvas);
@@ -383,5 +462,38 @@ dlg.fnEl.value="sin(x)";dlg.rangeEl.value="";let en=dlg.fnEl.fire("keydown",{key
 dlg.rangeEl.value="(0, pi)";dlg.rangeEl.fire("keydown",{key:"Enter"});await new Promise(r=>setImmediate(r));assert.deepEqual(drawn,["sin(x)","(0, pi)"]);assert.ok(dlg.closed);
 assert.deepEqual(plugin.lastPlot,{fn:"sin(x)",range:"(0, pi)"},"remembered for next time");
 console.log("OK: scenarios 38-40 (preview, brackets, legend, dialog) passed");
+// 63 named functions, used by the others before or after, with their own variable
+near(PF("f(x) = x^2; g(x) = f(x-1) + 1")[1].f(3),5,"g uses f");near(PF("g(x) = f(2x); f(t) = t + 1")[0].f(3),7,"defined later, own variable");
+near(PF("h(x)=f(x)*g(x); f(x)=x; g(x)=x+1")[0].f(2),6,"several");assert.deepEqual(PF("f(x) = x^2; y = f(x)/2; f(x)+1").map(q=>q.title),["f(x) = x^2","y = f(x)/2","y = f(x)+1"]);
+assert.equal(PF("F(x)=x; F(2)")[1].f(0),2,"case: F and f are the same name");
+// 64 derivatives with ': f', f'', f''' (also the prime sign and the smart quote)
+{const fs=PF("f(x) = x^3 - 3x; f'(x); f''(x); f'''(x); f′(x); f’(x)").map(q=>q.f);
+ near(fs[1](2),9,"f'(2)=3*4-3");assert.ok(Math.abs(fs[2](2)-12)<1e-3,"f''(2)=12 "+fs[2](2));assert.ok(Math.abs(fs[3](2)-6)<1e-2,"f'''=6 "+fs[3](2));near(fs[4](2),9,"prime sign");near(fs[5](2),9,"smart quote")}
+assert.ok(Math.abs(PF("f(x)=sin(x); f'(2x)")[1].f(0.5)-Math.cos(1))<1e-8,"f' evaluated at 2x");
+// 65 errors
+err(()=>PF("f(x)=g(x); g(x)=f(x)"),/f → g → f: a function can't use itself/);err(()=>PF("f(x)=f(x)+1"),/can't use itself/);
+err(()=>PF("f(x)=x; f(x)=2x"),/defined twice/);err(()=>PF("d(x)=x"),/reserved name/);err(()=>PF("sin'(x)"),/works after a function you defined/);
+err(()=>PF("f(x)=x; f(1,2)"),/Function 2: f takes one value/);err(()=>PF("f(x)=x; f"),/Write f\(\.\.\.\)/);err(()=>PF("f(x)=x; f''''(x)"),/three/);err(()=>PF("f(x) ="),/Write something after the =/);
+err(()=>PF("f(t)=x"),/x can't be used here/);
+// 66 preview shows the names
+{const pv=P.math.previewLatex("f(x) = x^2; f'(x); g(t)=f(t)+1","(0,1)");assert.equal(pv.error,null);
+ assert.deepEqual(pv.lines,["f\\left(x\\right) = {x}^{2}","y = f'\\left(x\\right)","g\\left(t\\right) = f\\left(t\\right) + 1"])}
+// 67 intersections: sign change refined, jumps (tan) and identical curves ignored, sorted by x
+{const cr=(src,a,b)=>B(PF(src).map(q=>q.f),a,b,{width:200,height:100,samples:200}).crossings;
+ let c=cr("x^2; x+2",-3,3);assert.equal(c.length,2);near(c[0].x,-1,"x1");near(c[0].y,1,"y1");near(c[1].x,2,"x2");near(c[1].y,4,"y2");assert.deepEqual([c[0].i,c[0].j],[0,1]);
+ assert.equal(cr("tan(x); 0",-1.5,4).filter(q=>Math.abs(q.x-Math.PI/2)<0.1).length,0,"asymptote is not a crossing");
+ assert.equal(cr("tan(x); 0",-1.5,4).length,2,"0 and pi");assert.equal(cr("sgn(x); 0.5",-1,1).length,0,"a jump inside the plot is not a crossing");assert.equal(cr("x; x",0,1).length,0,"same curve");assert.equal(cr("sin(x)",0,7).length,0,"one curve");
+ c=cr("x; 2x; 3-x",-1,4);assert.equal(c.length,3,"pairs: x/2x at 0, 2x/3-x at 1, x/3-x at 1.5");near(c[1].x,1,"sorted");
+ const tc=(n)=>B(PF("x^2; 0").map(q=>q.f),-1,1,{width:200,height:100,samples:n}).crossings.length;
+ assert.equal(tc(201),1,"touching, a sample exactly on it: counted once");assert.equal(tc(200),0,"touching without crossing: not found (known limit)")}
+// 68 drawn: a dot in the pen color and "(x, y)" next to it; too many -> none; setting off -> none
+{m=await mk(fd);Object.assign(m.state(),{scrollX:0,scrollY:0,width:1000,height:800,currentItemStrokeColor:"#2f9e44"});const vw=m.p.findView(m.canvas);
+ let r=mkEA({x:400,y:300});await m.p.insertPlot(vw,"x^2; x+2","(-3, 3)");assert.equal(r.dots.length,2);assert.equal(r.dots[0][3].backgroundColor,"#2f9e44");
+ assert.ok(r.texts.some(q=>q[2]==="(-1, 1)")&&r.texts.some(q=>q[2]==="(2, 4)"));assert.ok(r.texts.some(q=>q[2]==="y = x^2"));
+ r=mkEA({x:400,y:300});await m.p.insertPlot(vw,"sin(x); cos(x)","(0, 40)");assert.equal(r.dots.length,0,"13 crossings > 10");
+ m.p.settings.functionPlot.intersections=false;r=mkEA({x:400,y:300});await m.p.insertPlot(vw,"x^2; x+2","(-3, 3)");assert.equal(r.dots.length,0);
+ r=mkEA({x:400,y:300});m.p.settings.functionPlot.intersections=true;await m.p.insertPlot(vw,"f(x)=x^3-3x; f'(x)","(-2, 2)");
+ assert.ok(r.texts.some(q=>q[2]==="f(x) = x^3-3x")&&r.texts.some(q=>q[2]==="y = f'(x)"),"titles");assert.ok(r.dots.length>=2)}
+console.log("OK: scenarios 63-68 (named functions, derivatives, intersections) passed");
 console.log(`OK: scenarios 28-35 (integrals, derivatives, piecewise, sums, special, multi-curve) passed  [int ${tInt}ms, d(int) ${tD}ms]`);
 })().catch(e=>{console.error(e);process.exit(1)});

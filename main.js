@@ -3,7 +3,9 @@
 //  - double tap: toggle eraser <-> last used tool, like Excalidraw already does for fingers
 //    (which only accepts pointerType "touch");
 //  - long press: "options mode", the drawing ignores the pen and a swipe picks an action:
-//    up = preset stroke colors, left = undo, right = redo (step by step, like scrubbing).
+//    up = preset stroke colors, left = undo, right = redo (step by step, like scrubbing),
+//    down = menu of the plugin's other tools (function plot, shape...).
+//  - shape: after picking it, the next pen stroke becomes a clean circle, rectangle, triangle...
 //  - auto grid: turns on the grid of the "Set Grid" Excalidraw script in every drawing you open.
 // Keyboard:
 //  - "Insert function plot" command: small cartesian plot of f(x) from x0 to x1.
@@ -40,6 +42,13 @@ const DEFAULT_SETTINGS = {
     arcToDeg: 15,            // ...to the right (15 degrees), passing above the pen
     swatchSizePx: 38,        // circle diameter (px)
   },
+  commandMenu: {
+    enabled: true,           // swipe down in options mode opens the tools menu
+  },
+  shapes: {
+    roughness: 0,            // look of the shapes: 0 clean, 1 hand-drawn, 2 very hand-drawn
+    widthScale: 2,           // shape line width = pen width x this (pen ink is drawn about 2x thicker)
+  },
   autoGrid: {
     enabled: true,           // works only when the "Set Grid" Excalidraw script is installed
     size: 20,                // grid size (the script's "Grid size?")
@@ -58,6 +67,8 @@ const DEFAULT_SETTINGS = {
     axisWidthPx: 1.5,        // axes line width on screen (px)
     curveWidthPx: 2.5,       // curve line width on screen (px)
     arrowSizePx: 8,          // size of the axes arrow tips on screen (px)
+    intersections: true,     // with several curves: mark where they cross, with the coordinates
+    maxIntersections: 10,    // more crossings than this (e.g. sin and cos on a long range): none are marked
   },
 };
 
@@ -97,6 +108,228 @@ function migrateSettings(user) {
     if (!(key in user.optionsMode)) user.optionsMode[key] = cm[key];
     delete cm[key];
   }
+}
+
+// ---------- shape recognition (pure, no Obsidian needed) ----------
+
+const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+
+function pathLength(pts) {
+  let l = 0;
+  for (let i = 1; i < pts.length; i++) l += dist(pts[i - 1], pts[i]);
+  return l;
+}
+
+// n points at equal distance along the path
+function resample(pts, n) {
+  const step = pathLength(pts) / (n - 1);
+  const out = [pts[0]];
+  let acc = 0;
+  for (let i = 1; i < pts.length && out.length < n; i++) {
+    let a = pts[i - 1];
+    const b = pts[i];
+    let d = dist(a, b);
+    while (acc + d >= step && out.length < n) {
+      const t = (step - acc) / d;
+      a = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+      out.push(a);
+      d = dist(a, b);
+      acc = 0;
+    }
+    acc += d;
+  }
+  while (out.length < n) out.push(pts[pts.length - 1]);
+  return out;
+}
+
+function segDist(p, a, b) {
+  const dx = b[0] - a[0], dy = b[1] - a[1];
+  const l2 = dx * dx + dy * dy;
+  const t = l2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2)) : 0;
+  return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
+}
+
+// Douglas-Peucker: keeps the corners of an open path
+function simplify(pts, tol) {
+  if (pts.length < 3) return pts.slice();
+  let max = 0, idx = 0;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const d = segDist(pts[i], pts[0], pts[pts.length - 1]);
+    if (d > max) { max = d; idx = i; }
+  }
+  if (max <= tol) return [pts[0], pts[pts.length - 1]];
+  return simplify(pts.slice(0, idx + 1), tol).slice(0, -1).concat(simplify(pts.slice(idx), tol));
+}
+
+// angle (degrees) at b between b->a and b->c: 180 = straight
+function cornerAngle(a, b, c) {
+  const u = [a[0] - b[0], a[1] - b[1]], v = [c[0] - b[0], c[1] - b[1]];
+  const cos = (u[0] * v[0] + u[1] * v[1]) / (Math.hypot(...u) * Math.hypot(...v) || 1);
+  return (Math.acos(Math.max(-1, Math.min(1, cos))) * 180) / Math.PI;
+}
+
+// corners of a closed path, without the almost straight ones
+// where the lines a1-a2 and b1-b2 cross (null if parallel)
+function intersect(a1, a2, b1, b2) {
+  const d = (a2[0] - a1[0]) * (b2[1] - b1[1]) - (a2[1] - a1[1]) * (b2[0] - b1[0]);
+  if (Math.abs(d) < 1e-9) return null;
+  const t = ((b1[0] - a1[0]) * (b2[1] - b1[1]) - (b1[1] - a1[1]) * (b2[0] - b1[0])) / d;
+  return [a1[0] + t * (a2[0] - a1[0]), a1[1] + t * (a2[1] - a1[1])];
+}
+
+function closedCorners(P, tol, size = Infinity) {
+  const n = P.length;
+  let a = 0;
+  const cx = P.reduce((s, p) => s + p[0], 0) / n, cy = P.reduce((s, p) => s + p[1], 0) / n;
+  P.forEach((p, i) => { if (dist(p, [cx, cy]) > dist(P[a], [cx, cy])) a = i; });
+  let b = a;
+  P.forEach((p, i) => { if (dist(p, P[a]) > dist(P[b], P[a])) b = i; });
+  const ring = P.slice(a).concat(P.slice(0, a)); // starts at a corner
+  const k = (b - a + n) % n;
+  let v = simplify(ring.slice(0, k + 1), tol).slice(0, -1).concat(simplify(ring.slice(k).concat([ring[0]]), tol).slice(0, -1));
+  for (let changed = true; changed && v.length > 3; ) {
+    changed = false;
+    for (let i = 0; i < v.length; i++) {
+      const prev = v[(i - 1 + v.length) % v.length], next = v[(i + 1) % v.length];
+      if (cornerAngle(prev, v[i], next) > 150 || dist(prev, v[i]) < tol * 1.5 || segDist(v[i], prev, next) < tol) {
+        v.splice(i, 1);
+        changed = true;
+        break;
+      }
+    }
+    // a rounded corner split in two obtuse ones close together: one corner where the sides meet
+    for (let i = 0; !changed && v.length > 3 && i < v.length; i++) {
+      const L = v.length;
+      const a = v[i], b = v[(i + 1) % L], prev = v[(i - 1 + L) % L], next = v[(i + 2) % L];
+      if (dist(a, b) > 0.25 * size || cornerAngle(prev, a, b) < 115 || cornerAngle(a, b, next) < 115) continue;
+      const x = intersect(prev, a, next, b);
+      if (!x || dist(x, a) > 0.25 * size) continue;
+      v.splice(i, 1, x);
+      v.splice((i + 1) % v.length, 1);
+      changed = true;
+    }
+  }
+  return v;
+}
+
+function polygonError(P, v) {
+  let e = 0;
+  for (const p of P) {
+    let m = Infinity;
+    for (let i = 0; i < v.length; i++) m = Math.min(m, segDist(p, v[i], v[(i + 1) % v.length]));
+    e += m;
+  }
+  return e / P.length;
+}
+
+// ellipse through the principal axes of the points
+function fitEllipse(P) {
+  const n = P.length;
+  const mx = P.reduce((s, p) => s + p[0], 0) / n, my = P.reduce((s, p) => s + p[1], 0) / n;
+  let sxx = 0, syy = 0, sxy = 0;
+  for (const [x, y] of P) { sxx += (x - mx) ** 2; syy += (y - my) ** 2; sxy += (x - mx) * (y - my); }
+  const angle = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+  const c = Math.cos(angle), s = Math.sin(angle);
+  const loc = P.map(([x, y]) => [(x - mx) * c + (y - my) * s, -(x - mx) * s + (y - my) * c]);
+  const xs = loc.map((p) => p[0]), ys = loc.map((p) => p[1]);
+  const rx = (Math.max(...xs) - Math.min(...xs)) / 2, ry = (Math.max(...ys) - Math.min(...ys)) / 2;
+  const ox = (Math.max(...xs) + Math.min(...xs)) / 2, oy = (Math.max(...ys) + Math.min(...ys)) / 2;
+  let err = 0;
+  for (const [x, y] of loc) {
+    const r = Math.hypot((x - ox) / (rx || 1), (y - oy) / (ry || 1));
+    err += r ? Math.abs(1 - 1 / r) * Math.hypot(x - ox, y - oy) : Math.min(rx, ry);
+  }
+  return { cx: mx + ox * c - oy * s, cy: my + ox * s + oy * c, rx, ry, angle, err: err / n };
+}
+
+// angle snapped to the axes when close (degrees of tolerance), in (-pi/2, pi/2]
+function snapAngle(a, tolDeg, period = Math.PI / 2) {
+  let r = ((a % period) + period) % period;
+  if (r > period / 2) r -= period;
+  return Math.abs(r) < (tolDeg * Math.PI) / 180 ? 0 : r;
+}
+
+// Guess the shape drawn with one stroke. points: [[x,y]...] in drawing units.
+// Returns null (not a shape) or { type: "line" | "polyline" | "ellipse" | "rectangle" | "diamond" | "polygon", ... }.
+function recognizeShape(points, minSize = 8) {
+  const pts = points.filter((p, i) => i === 0 || dist(p, points[i - 1]) > 1e-9);
+  if (pts.length < 3) return null;
+  const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+  const diag = Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+  if (diag < minSize) return null;
+  const len = pathLength(pts);
+  const first = pts[0], last = pts[pts.length - 1];
+  const P = resample(pts, 96);
+  // corners closer than this are noise; small for thin shapes, or their corners get lost
+  const minSide = Math.min(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+  const tol = Math.max(0.5, Math.min(0.05 * diag, 0.15 * minSide));
+
+  // closed when the pen comes back near the start (often going a bit past it): cut there
+  let end = 0;
+  for (let i = Math.floor(P.length * 0.6); i < P.length; i++) {
+    if (!end || dist(P[i], first) < dist(P[end - 1], first)) end = i + 1;
+  }
+  const closed = dist(P[end - 1], first) < 0.2 * diag;
+
+  if (!closed) {
+    // open stroke: a straight line, or a few straight segments
+    if (dist(first, last) / len > 0.9) {
+      let a = Math.atan2(last[1] - first[1], last[0] - first[0]);
+      const L = dist(first, last);
+      a = Math.round(a / (Math.PI / 2)) * (Math.PI / 2) + snapAngle(a, 6);
+      return { type: "line", name: "line", points: [first, [first[0] + L * Math.cos(a), first[1] + L * Math.sin(a)]] };
+    }
+    const v = simplify(P, 0.06 * diag);
+    return v.length <= 6 ? { type: "polyline", name: "lines", points: v } : null;
+  }
+
+  const C = resample(P.slice(0, end), 96);
+  const ell = fitEllipse(C);
+  const v = closedCorners(C, tol, diag);
+  const polyErr = v.length >= 3 ? polygonError(C, v) : Infinity;
+
+  // a hand-drawn circle also fits a polygon with 7-8 corners, but much worse than a real polygon
+  if (v.length >= 3 && v.length <= 6 && polyErr < 0.5 * ell.err) {
+    if (v.length === 4) {
+      const angles = v.map((p, i) => cornerAngle(v[(i + 3) % 4], p, v[(i + 1) % 4]));
+      const cx = v.reduce((s, p) => s + p[0], 0) / 4, cy = v.reduce((s, p) => s + p[1], 0) / 4;
+      // rhombus standing on a corner (one diagonal horizontal, the other vertical): Excalidraw's diamond
+      const flat = (a, b) => Math.abs(Math.sin(Math.atan2(b[1] - a[1], b[0] - a[0]))) < Math.sin((12 * Math.PI) / 180);
+      const upright = (a, b) => Math.abs(Math.cos(Math.atan2(b[1] - a[1], b[0] - a[0]))) < Math.sin((12 * Math.PI) / 180);
+      if ((flat(v[0], v[2]) && upright(v[1], v[3])) || (upright(v[0], v[2]) && flat(v[1], v[3]))) {
+        const bx = v.map((p) => p[0]), by = v.map((p) => p[1]);
+        const w = Math.max(...bx) - Math.min(...bx), h = Math.max(...by) - Math.min(...by);
+        return { type: "diamond", name: "diamond", cx: (Math.max(...bx) + Math.min(...bx)) / 2, cy: (Math.max(...by) + Math.min(...by)) / 2, w, h, angle: 0 };
+      }
+      if (angles.every((a) => Math.abs(a - 90) < 15)) {
+        // rectangle: angle of the longest side, sizes measured along it
+        let k = 0;
+        for (let i = 1; i < 4; i++) if (dist(v[i], v[(i + 1) % 4]) > dist(v[k], v[(k + 1) % 4])) k = i;
+        const a = snapAngle(Math.atan2(v[(k + 1) % 4][1] - v[k][1], v[(k + 1) % 4][0] - v[k][0]), 8);
+        const c = Math.cos(a), s = Math.sin(a);
+        const loc = v.map(([x, y]) => [(x - cx) * c + (y - cy) * s, -(x - cx) * s + (y - cy) * c]);
+        let w = Math.max(...loc.map((p) => p[0])) - Math.min(...loc.map((p) => p[0]));
+        let h = Math.max(...loc.map((p) => p[1])) - Math.min(...loc.map((p) => p[1]));
+        const square = Math.abs(w - h) < 0.12 * Math.max(w, h);
+        if (square) w = h = (w + h) / 2;
+        return { type: "rectangle", name: square ? "square" : "rectangle", cx, cy, w, h, angle: a };
+      }
+    }
+    const names = { 3: "triangle", 4: "quadrilateral", 5: "pentagon", 6: "hexagon" };
+    return { type: "polygon", name: names[v.length] || "polygon", points: v };
+  }
+
+  let { rx, ry, angle } = ell;
+  const circle = Math.min(rx, ry) / Math.max(rx, ry) > 0.85;
+  if (circle) { rx = ry = (rx + ry) / 2; angle = 0; }
+  else angle = snapAngle(angle, 10);
+  if (!circle && angle === 0) {
+    // the axes snapped: measure again along x and y
+    const bx = C.map((p) => p[0]), by = C.map((p) => p[1]);
+    const wx = (Math.max(...bx) - Math.min(...bx)) / 2, wy = (Math.max(...by) - Math.min(...by)) / 2;
+    return { type: "ellipse", name: "ellipse", cx: (Math.max(...bx) + Math.min(...bx)) / 2, cy: (Math.max(...by) + Math.min(...by)) / 2, rx: wx, ry: wy, angle: 0 };
+  }
+  return { type: "ellipse", name: circle ? "circle" : "ellipse", cx: ell.cx, cy: ell.cy, rx, ry, angle };
 }
 
 // ---------- math: expression parser and plot layout (pure, no Obsidian needed) ----------
@@ -195,10 +428,10 @@ function tokenize(src) {
       continue;
     }
     if (/[A-Za-z_π]/.test(c)) {
-      const m = /^[A-Za-z_π][A-Za-z0-9_]*/.exec(src.slice(i));
-      const low = m[0].toLowerCase();
+      const m = /^([A-Za-z_π][A-Za-z0-9_]*)(['′’]*)/.exec(src.slice(i));
+      const low = m[1].toLowerCase();
       if (low === "and" || low === "or") toks.push({ t: low, pos: i });
-      else toks.push({ t: "id", v: m[0], pos: i });
+      else toks.push({ t: "id", v: m[1], primes: m[2].length, pos: i });
       i += m[0].length;
       continue;
     }
@@ -218,7 +451,9 @@ function tokenize(src) {
 //   <  * / and implicit product  <  unary -  <  ^  <  postfix !
 // so -x^2 = -(x^2), 2^-1 = 0.5, 1/2x = (1/2)*x, 2sin(x) = 2*sin(x), 2x! = 2*(x!).
 // vars: the variables that exist at the top level (["x"], or [] for constants only).
-function parseAST(src, vars) {
+// funcs: the functions written by the user (name -> cell filled in when compiled), like f in
+// "f(x) = x^2; f(x-1)".
+function parseAST(src, vars, funcs = new Map()) {
   const toks = tokenize(String(src));
   if (!toks.length) throw new Error("Write a function, for example sin(x)");
   let p = 0;
@@ -368,6 +603,17 @@ function parseAST(src, vars) {
     if (k.t === "(") { const a = expr(); expect(")"); return { type: "paren", a }; }
     if (k.t === "id") {
       const name = k.v.toLowerCase();
+      if (funcs.has(name)) {
+        // a function defined by the user: f(...), f'(...), f''(...)
+        if (!peek() || peek().t !== "(") throw new Error(`Write ${k.v}${"'".repeat(k.primes)}(...) with parentheses`);
+        if (k.primes > 3) throw new Error("At most three ' (third derivative)");
+        next();
+        const arg = expr();
+        if (peek() && peek().t === ",") throw new Error(`${name} takes one value`);
+        expect(")");
+        return { type: "ufn", name, primes: k.primes, arg, cell: funcs.get(name) };
+      }
+      if (k.primes) throw new Error(`${k.v}' : the ' (derivative) works after a function you defined, like f(x) = x^2; f'(x)`);
       if (scope.has(name)) return { type: "var", name };
       if (name === "x") throw new Error("x can't be used here");
       if (name in MATH_CONSTS) return { type: "const", name: name === "π" ? "pi" : name };
@@ -439,6 +685,18 @@ function compileAST(n) {
           a = b;
         }
         return 1;
+      };
+    }
+    case "ufn": {
+      const a = compileAST(n.arg), cell = n.cell, k = n.primes;
+      return (env) => {
+        const f = cell.f;
+        const t = a(env);
+        if (!k) return f(t);
+        const h = (k === 1 ? 6e-6 : k === 2 ? 1e-4 : 1e-3) * Math.max(1, Math.abs(t));
+        if (k === 1) return (f(t + h) - f(t - h)) / (2 * h);
+        if (k === 2) return (f(t + h) - 2 * f(t) + f(t - h)) / (h * h);
+        return (f(t + 2 * h) - 2 * f(t + h) + 2 * f(t - h) - f(t - 2 * h)) / (2 * h * h * h);
       };
     }
     case "call": {
@@ -552,6 +810,10 @@ function toLatex(n) {
       const dot = !n.implicit || /^[\d.-]/.test(b) || b.startsWith("\\frac") || unparen(n.b).type === "neg";
       return `${wrap(n.a, 5)}${dot ? " \\cdot " : " "}${b}`;
     }
+    case "ufn": {
+      const nm = n.name.length === 1 ? n.name : `\\operatorname{${n.name}}`;
+      return `${nm}${"'".repeat(n.primes)}${paren(L(n.arg))}`;
+    }
     case "call": {
       const a = n.args.map(L);
       switch (n.name) {
@@ -603,23 +865,69 @@ function splitTopLevel(s, seps) {
 }
 
 // "sin(x); d(sin(x))" -> several functions drawn on the same axes
+// "f(x) = x^2; g(x) = f(x-1); f'(x)" -> one item per curve. A definition "name(var) = ..."
+// gives the curve a name the others can use; "y = ..." is just a curve.
+const DEF_RE = /^([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)\s*=(?!=)\s*([\s\S]*)$/;
 function splitFunctions(src) {
   return splitTopLevel(String(src), [";"])
-    // "y = ..." or "f(x) = ..." typed out of habit
-    .map((q) => q.trim().replace(/^(y|[a-z]\s*\(\s*x\s*\))\s*=(?!=)\s*/i, "").trim())
-    .filter(Boolean);
+    .map((q) => q.trim())
+    .filter(Boolean)
+    .map((q) => {
+      const m = DEF_RE.exec(q);
+      if (m) return { name: m[1].toLowerCase(), label: m[1], v: m[2].toLowerCase(), body: m[3].trim(), title: `${m[1]}(${m[2]}) = ${m[3].trim()}` };
+      const body = q.replace(/^y\s*=(?!=)\s*/i, "").trim(); // "y = ..." typed out of habit
+      return { name: null, label: null, v: "x", body, title: `y = ${body}` };
+    });
+}
+
+const RESERVED = new Set(["x", "and", "or"].concat(SPECIAL_FORMS, Object.keys(MATH_CONSTS)));
+
+// Parse all the curves; definitions can be used by every curve, before or after them.
+function parseItems(src) {
+  const items = splitFunctions(src);
+  const funcs = new Map();
+  items.forEach((it, i) => {
+    const where = items.length > 1 ? `Function ${i + 1}: ` : "";
+    if (!it.name) return;
+    if (RESERVED.has(it.name)) throw new Error(`${where}"${it.label}" is a reserved name, use another one (f, g, h...)`);
+    if (funcs.has(it.name)) throw new Error(`${where}${it.label} is defined twice`);
+    if (it.v !== "x" && (RESERVED.has(it.v) || it.v === it.name)) throw new Error(`${where}"${it.v}" can't be the variable of ${it.label}`);
+    funcs.set(it.name, { f: null });
+  });
+  items.forEach((it, i) => {
+    try {
+      if (!it.body) throw new Error("Write something after the =");
+      it.ast = parseAST(it.body, [it.v], funcs);
+    } catch (err) {
+      throw new Error(items.length > 1 ? `Function ${i + 1}: ${err.message}` : err.message);
+    }
+  });
+  // f(x) = g(x); g(x) = f(x) would never end
+  const uses = (n, out = new Set()) => {
+    if (n && typeof n === "object") {
+      if (n.type === "ufn") out.add(n.name);
+      for (const [k, c] of Object.entries(n)) if (k !== "cell") Array.isArray(c) ? c.forEach((x) => uses(x, out)) : uses(c, out);
+    }
+    return out;
+  };
+  const deps = new Map(items.filter((it) => it.name).map((it) => [it.name, uses(it.ast)]));
+  const visit = (name, path) => {
+    if (path.includes(name)) throw new Error(`${path.concat(name).join(" \u2192 ")}: a function can't use itself`);
+    for (const d of deps.get(name) || []) visit(d, path.concat(name));
+  };
+  for (const name of deps.keys()) visit(name, []);
+  return { items, funcs };
 }
 
 function parseFunctions(src) {
-  const parts = splitFunctions(src);
-  if (!parts.length) throw new Error("Write a function, for example sin(x)");
-  return parts.map((q, i) => {
-    try {
-      return { src: q, f: compileExpression(q, true) };
-    } catch (err) {
-      throw new Error(parts.length > 1 ? `Function ${i + 1}: ${err.message}` : err.message);
-    }
-  });
+  const { items, funcs } = parseItems(src);
+  if (!items.length) throw new Error("Write a function, for example sin(x)");
+  for (const it of items) {
+    const g = compileAST(it.ast), v = it.v;
+    it.f = (t) => g({ [v]: t });
+    if (it.name) funcs.get(it.name).f = it.f;
+  }
+  return items.map((it) => ({ src: it.body, title: it.title, name: it.name, f: it.f }));
 }
 
 // "x = (0, 2pi)", "(0, 2pi)", "[0; 2pi]", "0, 2pi" -> { x0, x1, labels }
@@ -662,15 +970,12 @@ function parseRange(src) {
 // Empty fields give no line and no error.
 function previewLatex(fnSrc, rangeSrc) {
   const out = { lines: [], range: null, error: null };
-  const parts = splitFunctions(fnSrc);
   try {
-    parts.forEach((q, i) => {
-      try {
-        out.lines.push(`y = ${toLatex(parseAST(q, ["x"]))}`);
-      } catch (err) {
-        throw new Error(parts.length > 1 ? `Function ${i + 1}: ${err.message}` : err.message);
-      }
-    });
+    const { items } = parseItems(fnSrc);
+    for (const it of items) {
+      const nm = it.name ? (it.name.length === 1 ? it.name : `\\operatorname{${it.name}}`) : null;
+      out.lines.push(`${nm ? `${nm}\\left(${it.v}\\right)` : "y"} = ${toLatex(it.ast)}`);
+    }
     if (String(rangeSrc).trim()) {
       parseRange(rangeSrc); // same checks as when drawing
       const [a, b] = rangeParts(rangeSrc).map((q) => toLatex(parseAST(q, [])));
@@ -744,6 +1049,11 @@ const LEGEND = [
     { ex: "if(x < 0, -x, x^2)", ins: "if(|, , )", desc: "piecewise: if condition, value, otherwise" },
     { ex: "(0 < x < 1) * x", ins: " < ", desc: "conditions: < <= > >= == !=, and, or. They give 1 or 0" },
   ]],
+  ["Several functions", [
+    { ex: "f(x) = x^3 - 3x; g(x) = f(x - 1)", ins: "f(x) = |; g(x) = f(x)", desc: "name a function, then use it in the others (any order)" },
+    { ex: "f(x) = sin(x); f'(x); f''(x)", ins: "f'(|)", desc: "f' and f'' are the derivatives of a named function" },
+    { ex: "x^2; x + 2", ins: "; ", desc: "where the curves cross, a dot shows the point (x, y)" },
+  ]],
 ];
 
 // Sample one or more functions on [x0, x1] and lay them out in a width x height box
@@ -805,8 +1115,12 @@ function buildPlot(fs, x0, x1, { width, height, samples }) {
 
   const xAxisAtZero = ymin <= 0 && 0 <= ymax;
   const yAxisAtZero = x0 <= 0 && 0 <= x1;
+  const crossings = fs.length > 1
+    ? findCrossings(fs, xs, yss, ymin, ymax).map((c) => Object.assign(c, { px: sx(c.x), py: sy(c.y) }))
+    : [];
   return {
     curves,
+    crossings,
     segments: curves[0].segments,
     ylo: lo,
     yhi: hi,
@@ -816,6 +1130,46 @@ function buildPlot(fs, x0, x1, { width, height, samples }) {
     yAxisAtZero,
     sy,
   };
+}
+
+// Where curves i and j cross: a sign change of fi - fj between two samples, refined by bisection.
+// Jumps (tan, 1/x) also change sign: they are dropped because there fi and fj stay apart.
+function findCrossings(fs, xs, yss, ymin, ymax) {
+  const out = [];
+  const eps = 1e-7 * (ymax - ymin);
+  const val = (f, x) => { try { return f(x); } catch (_) { return NaN; } };
+  for (let i = 0; i < fs.length; i++) {
+    for (let j = i + 1; j < fs.length; j++) {
+      const d = xs.map((_, k) => yss[i][k] - yss[j][k]);
+      const ok = d.filter(Number.isFinite);
+      if (ok.length && ok.filter((v) => Math.abs(v) <= eps).length > ok.length / 2) continue; // the same curve
+      const g = (x) => val(fs[i], x) - val(fs[j], x);
+      let lastX = -Infinity;
+      const add = (x) => {
+        const y = val(fs[i], x);
+        if (!Number.isFinite(y) || y < ymin || y > ymax || Math.abs(g(x)) > Math.max(eps, 1e-9)) return;
+        if (x - lastX < (xs[xs.length - 1] - xs[0]) * 1e-6) return;
+        lastX = x;
+        out.push({ x, y, i, j });
+      };
+      for (let k = 0; k < xs.length - 1; k++) {
+        const a = d[k], b = d[k + 1];
+        if (!Number.isFinite(a) || !Number.isFinite(b)) continue;
+        if (a === 0) { add(xs[k]); continue; }
+        if (b === 0 || a > 0 === b > 0) continue;
+        let lo = xs[k], hi = xs[k + 1], glo = a;
+        for (let it = 0; it < 60; it++) {
+          const mid = (lo + hi) / 2, gm = g(mid);
+          if (!Number.isFinite(gm)) break;
+          if (gm === 0) { lo = hi = mid; break; }
+          if (gm > 0 === glo > 0) { lo = mid; glo = gm; } else hi = mid;
+        }
+        add((lo + hi) / 2);
+      }
+      if (d.length && d[d.length - 1] === 0) add(xs[xs.length - 1]);
+    }
+  }
+  return out.sort((p, q) => p.x - q.x);
 }
 
 function formatNumber(v) {
@@ -842,10 +1196,15 @@ class ExcalidrawQoL extends Plugin {
     this.registerDomEvent(window, "pointerup", (e) => this.onUp(e), passive);
     this.registerDomEvent(window, "pointercancel", (e) => this.onCancel(e), passive);
     this.registerDomEvent(window, "contextmenu", (e) => this.onContextMenu(e), active);
-    this.registerDomEvent(window, "keydown", (e) => e.key === "Escape" && this.closeMenu(), passive);
+    this.registerDomEvent(window, "keydown", (e) => {
+      if (e.key !== "Escape") return;
+      this.closeMenu();
+      this.disarmShape();
+    }, passive);
     this.registerEvent(this.app.workspace.on("active-leaf-change", () => {
       this.closeMenu();
       this.endOptions();
+      this.disarmShape();
       this.checkAutoGrid();
     }));
     this.registerEvent(this.app.workspace.on("file-open", () => this.checkAutoGrid()));
@@ -873,6 +1232,7 @@ class ExcalidrawQoL extends Plugin {
 
   onunload() {
     this.unloaded = true;
+    this.disarmShape();
     this.reset();
     this.closeMenu();
     this.endOptions();
@@ -965,6 +1325,10 @@ class ExcalidrawQoL extends Plugin {
     } catch (_) {}
     this.clearLongPress();
     this.down = { id: e.pointerId, t: e.timeStamp, x: e.clientX, y: e.clientY, target: t, view, count, dist: 0 };
+    if (this.shape && this.shape.view === view && this.shape.pill) {
+      this.shape.pill.remove();
+      this.shape.pill = null;
+    }
     if (this.settings.optionsMode.enabled) {
       this.lpTimer = window.setTimeout(() => this.onLongPress(), this.settings.optionsMode.longPressMs);
     }
@@ -990,6 +1354,14 @@ class ExcalidrawQoL extends Plugin {
     if (!d || e.pointerId !== d.id) return;
     this.clearLongPress();
     this.down = null;
+    const sh = this.shape;
+    if (sh && sh.view === d.view && d.dist > this.settings.doubleTap.maxTapMovementPx && this.toolIs(d.view, "freedraw")) {
+      // the stroke for the shape: let Excalidraw finish it, then replace it
+      this.disarmShape();
+      window.setTimeout(() => this.strokeToShape(d.view, d.count), 50);
+      this.lastTap = null;
+      return;
+    }
     const s = this.settings.doubleTap;
     if (d.dist > s.maxTapMovementPx || e.timeStamp - d.t > s.maxTapDurationMs) {
       this.lastTap = null;
@@ -1132,10 +1504,15 @@ class ExcalidrawQoL extends Plugin {
       if (Math.hypot(dx, dy) < s.swipePx) return;
       if (Math.abs(dx) >= Math.abs(dy)) o.dir = "x";
       else if (dy < 0) o.dir = "up";
-      else o.dir = "down"; // free for a future action
+      else o.dir = "down";
       if (o.dir === "up" && this.settings.colorMenu.enabled) {
         this.removeHint();
         this.openMenu(o.api, o.api.getAppState(), o.x, o.y);
+        return;
+      }
+      if (o.dir === "down" && this.settings.commandMenu.enabled) {
+        this.removeHint();
+        this.openCommandMenu(o.view, o.x, o.y);
         return;
       }
       this.updateHint();
@@ -1163,14 +1540,13 @@ class ExcalidrawQoL extends Plugin {
     return api.getSceneElementsIncludingDeleted() !== before;
   }
 
-  // Pen lifted in options mode. Over a color circle: pick it.
+  // Pen lifted in options mode. Over a color circle or a tool: pick it.
   releaseOptions(e) {
-    const o = this.opts;
     this.endOptions();
-    if (o.dir !== "up" || !this.menu || typeof document.elementFromPoint !== "function") return;
+    if (!this.menu || typeof document.elementFromPoint !== "function") return;
     const hit = document.elementFromPoint(e.clientX, e.clientY);
-    const sw = hit && this.menuSwatches.find((x) => x.el === hit || x.el.contains(hit));
-    if (sw) this.pickColor(o.api, sw.color);
+    const item = hit && this.menuItems.find((x) => x.el === hit || x.el.contains(hit));
+    if (item) item.run();
   }
 
   endOptions() {
@@ -1187,6 +1563,7 @@ class ExcalidrawQoL extends Plugin {
     hint.style.top = o.y + "px";
     const items = [["left", "undo-2"], ["right", "redo-2"]];
     if (this.settings.colorMenu.enabled) items.push(["up", "palette"]);
+    if (this.settings.commandMenu.enabled) items.push(["down", "command"]);
     o.hintItems = {};
     for (const [dir, icon] of items) {
       const it = hint.createDiv({ cls: `qol-options-item qol-options-${dir}` });
@@ -1230,7 +1607,7 @@ class ExcalidrawQoL extends Plugin {
     const flip = y - margin < 0 ? -1 : 1;
 
     const menu = document.body.createDiv({ cls: "pen-color-menu" });
-    this.menuSwatches = [];
+    this.menuItems = [];
     menu.style.left = cx + "px";
     menu.style.top = y + "px";
     picks.forEach((color, i) => {
@@ -1244,7 +1621,7 @@ class ExcalidrawQoL extends Plugin {
       b.style.top = -flip * radius * Math.sin(a) + "px";
       b.style.animationDelay = i * 25 + "ms";
       if (String(color).toLowerCase() === current) b.addClass("is-active");
-      this.menuSwatches.push({ el: b, color });
+      this.menuItems.push({ el: b, run: () => this.pickColor(api, color) });
       b.addEventListener("click", (ev) => {
         ev.preventDefault();
         this.pickColor(api, color);
@@ -1260,10 +1637,144 @@ class ExcalidrawQoL extends Plugin {
     if (tool && tool.type === "eraser") this.leaveEraser(api, tool);
   }
 
+  // ---------- swipe down: tools menu ----------
+
+  // The plugin's other tools. New ones go here.
+  commandItems() {
+    return [
+      {
+        name: "Function plot",
+        icon: "line-chart",
+        run: (view) => new FunctionPlotModal(this.app, this, view).open(),
+      },
+      {
+        name: "Shape",
+        icon: "shapes",
+        run: (view, x, y) => this.armShape(view, x, y),
+      },
+    ];
+  }
+
+  // a column of buttons below the pen (above it near the bottom edge)
+  openCommandMenu(view, x, y) {
+    this.closeMenu();
+    const items = this.commandItems();
+    const rowH = 44;
+    const gap = 40; // first button this far from the pen
+    const up = y + gap + items.length * rowH > window.innerHeight;
+    const menu = document.body.createDiv({ cls: ["pen-color-menu", "qol-cmd-menu"] });
+    menu.style.left = Math.min(Math.max(90, x), window.innerWidth - 90) + "px";
+    menu.style.top = y + "px";
+    items.forEach((item, i) => {
+      const b = menu.createEl("button", { cls: "qol-cmd-item", attr: { "aria-label": item.name } });
+      const off = gap + i * rowH;
+      b.style.top = (up ? -off - rowH + 8 : off) + "px";
+      b.style.animationDelay = i * 25 + "ms";
+      const icon = b.createDiv({ cls: "qol-cmd-icon" });
+      if (typeof obsidian.setIcon === "function") obsidian.setIcon(icon, item.icon);
+      b.createDiv({ cls: "qol-cmd-name", text: item.name });
+      const run = () => {
+        this.closeMenu();
+        item.run(view, x, y);
+      };
+      b.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        run();
+      });
+      this.menuItems.push({ el: b, run });
+    });
+    this.menu = menu;
+  }
+
   closeMenu() {
     if (this.menu) this.menu.remove();
     this.menu = null;
-    this.menuSwatches = [];
+    this.menuItems = [];
+  }
+
+  // ---------- shape: the next pen stroke becomes a clean shape ----------
+
+  armShape(view, x, y) {
+    this.disarmShape();
+    if (!this.toolIs(view, "freedraw")) {
+      new Notice("Excalidraw QoL: select the pen (freedraw) tool first, then pick Shape again.");
+      return;
+    }
+    // small label until the pen touches the drawing; tapping it cancels
+    const pill = document.body.createDiv({ cls: "qol-shape-pill", text: "Draw a shape in one stroke  \u2715" });
+    pill.style.left = x + "px";
+    pill.style.top = y + "px";
+    pill.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      this.disarmShape();
+    });
+    this.shape = { view, pill };
+  }
+
+  toolIs(view, type) {
+    const tool = view.excalidrawAPI && view.excalidrawAPI.getAppState().activeTool;
+    return !!tool && tool.type === type;
+  }
+
+  disarmShape() {
+    if (this.shape && this.shape.pill) this.shape.pill.remove();
+    this.shape = null;
+  }
+
+  strokeToShape(view, countBefore) {
+    const api = view.excalidrawAPI;
+    if (!api) return;
+    const els = api.getSceneElementsIncludingDeleted();
+    let stroke = null;
+    for (let i = els.length - 1; i >= countBefore && !stroke; i--) {
+      if (els[i].type === "freedraw" && !els[i].isDeleted) stroke = els[i];
+    }
+    if (!stroke || !stroke.points) return;
+    const st = api.getAppState();
+    const zoom = (st.zoom && st.zoom.value) || 1;
+    const shape = recognizeShape(stroke.points.map(([x, y]) => [stroke.x + x, stroke.y + y]), 8 / zoom);
+    if (!shape) {
+      new Notice("Excalidraw QoL: no shape recognized, the stroke is kept.");
+      return;
+    }
+    const ea = this.eaFor(view);
+    Object.assign(ea.style, {
+      strokeColor: stroke.strokeColor, strokeWidth: stroke.strokeWidth * this.settings.shapes.widthScale, opacity: stroke.opacity ?? 100,
+      strokeStyle: "solid", backgroundColor: "transparent", fillStyle: "solid",
+      roughness: this.settings.shapes.roughness, roundness: null, startArrowHead: null, endArrowHead: null,
+    });
+    const turn = (a) => ((a % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI); // Excalidraw wants 0..2pi
+    let id;
+    if (shape.type === "ellipse") {
+      id = ea.addEllipse(shape.cx - shape.rx, shape.cy - shape.ry, 2 * shape.rx, 2 * shape.ry);
+    } else if (shape.type === "rectangle") {
+      id = ea.addRect(shape.cx - shape.w / 2, shape.cy - shape.h / 2, shape.w, shape.h);
+    } else if (shape.type === "diamond") {
+      id = ea.addDiamond(shape.cx - shape.w / 2, shape.cy - shape.h / 2, shape.w, shape.h);
+    } else if (shape.type === "polygon") {
+      id = ea.addLine(shape.points.concat([shape.points[0]]));
+      ea.getElement(id).polygon = true; // closed outline
+    } else {
+      id = ea.addLine(shape.points);
+    }
+    const made = ea.getElement(id);
+    if (shape.angle) made.angle = turn(shape.angle);
+    made.groupIds = (stroke.groupIds || []).slice(); // stays in the same group / frame as the stroke
+    made.frameId = stroke.frameId || null;
+    // one step: undo brings the hand-drawn stroke back
+    const next = els.map((el) => el.id !== stroke.id ? el : Object.assign({}, el, {
+      isDeleted: true, version: el.version + 1, versionNonce: Math.floor(Math.random() * 2 ** 31), updated: Date.now(),
+    }));
+    api.updateScene({ elements: next.concat([made]), storeAction: "capture", captureUpdate: "IMMEDIATELY" });
+  }
+
+  eaFor(view) {
+    const EA = window.ExcalidrawAutomate;
+    if (!EA) throw new Error("ExcalidrawAutomate not found: is the Excalidraw plugin enabled?");
+    const ea = typeof EA.getAPI === "function" ? EA.getAPI(view) : EA;
+    if (typeof ea.reset === "function") ea.reset();
+    ea.setView(view);
+    return ea;
   }
 
   // ---------- auto grid ----------
@@ -1335,11 +1846,7 @@ class ExcalidrawQoL extends Plugin {
     const W = s.widthPx / zoom, H = s.heightPx / zoom;
     const plot = buildPlot(fns.map((q) => q.f), range.x0, range.x1, { width: W, height: H, samples: s.samples });
 
-    const EA = window.ExcalidrawAutomate;
-    if (!EA) throw new Error("ExcalidrawAutomate not found: is the Excalidraw plugin enabled?");
-    const ea = typeof EA.getAPI === "function" ? EA.getAPI(view) : EA;
-    if (typeof ea.reset === "function") ea.reset();
-    ea.setView(view);
+    const ea = this.eaFor(view);
 
     // centered on the last pen/mouse position, or on the middle of the screen
     const vis = {
@@ -1406,10 +1913,21 @@ class ExcalidrawQoL extends Plugin {
         ids.push(ea.addLine([P(plot.yAxisX - tick, py), P(plot.yAxisX + tick, py)]));
         text(ox + plot.yAxisX - tick - gap, oy + py, formatNumber(y), "right");
       }
+      // where the curves cross: a dot and its coordinates
+      const cr = plot.crossings;
+      if (s.intersections && cr.length && cr.length <= s.maxIntersections) {
+        const r = 2.5 / zoom;
+        Object.assign(ea.style, { backgroundColor: color, fillStyle: "solid" });
+        for (const c of cr) {
+          ids.push(ea.addEllipse(ox + c.px - r, oy + c.py - r, 2 * r, 2 * r));
+          text(ox + c.px + gap, oy + c.py - gap - ea.measureText("0").height / 2, `(${formatNumber(c.x)}, ${formatNumber(c.y)})`, "left");
+        }
+        ea.style.backgroundColor = "transparent";
+      }
       // the functions above the plot, one per line, each in its curve's color
       let y = oy - ext - gap;
       for (let i = fns.length - 1; i >= 0; i--) {
-        const title = `y = ${fns[i].src}`;
+        const title = fns[i].title;
         const m = ea.measureText(title);
         ea.style.strokeColor = curveColor(i);
         text(ox + plot.yAxisX + tick + gap, y - m.height / 2, title, "left");
@@ -1572,7 +2090,7 @@ class FunctionPlotModal extends Modal {
 }
 
 ExcalidrawQoL.math = {
-  compileExpression, parseFunctions, parseRange, buildPlot, formatNumber, gamma, erf,
+  recognizeShape, compileExpression, parseFunctions, parseRange, buildPlot, formatNumber, gamma, erf,
   parseAST, toLatex, previewLatex, bracketEdit, LEGEND,
 };
 module.exports = ExcalidrawQoL;
