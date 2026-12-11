@@ -1,9 +1,9 @@
 {
   "id": "excalidraw-qol",
   "name": "Excalidraw QoL",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "minAppVersion": "1.0.0",
-  "description": "Quality of life tweaks for Excalidraw: pen double tap to toggle the eraser, pen long press to pick a stroke color, quick function plots (integrals, derivatives, piecewise...) from the keyboard.",
+  "description": "Quality of life tweaks for Excalidraw: pen double tap to toggle the eraser, pen long press and swipe for undo, redo and stroke colors, automatic grid, quick function plots (integrals, derivatives, piecewise...) from the keyboard.",
   "author": "ilPythoniano",
   "authorUrl": "https://github.com/ilPythoniano",
   "isDesktopOnly": false

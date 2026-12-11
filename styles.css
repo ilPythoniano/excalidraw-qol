@@ -145,3 +145,50 @@
   color: var(--text-muted);
   font-size: var(--font-ui-smaller);
 }
+
+/* options mode: icons around the pen showing what each swipe does */
+.qol-options {
+  position: fixed;
+  width: 0;
+  height: 0;
+  z-index: var(--layer-popover, 1000);
+  pointer-events: none;
+}
+
+.qol-options-item {
+  position: absolute;
+  width: 34px;
+  height: 34px;
+  margin: -17px 0 0 -17px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 2px solid #000;
+  background: var(--background-primary);
+  color: var(--text-normal);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28);
+  animation: pen-color-pop 160ms cubic-bezier(0.34, 1.56, 0.64, 1) backwards;
+  transition: transform 120ms ease;
+}
+
+.qol-options-left { left: -48px; top: 0; }
+.qol-options-right { left: 48px; top: 0; }
+.qol-options-up { left: 0; top: -48px; }
+
+.qol-options-item.is-active {
+  transform: scale(1.2);
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.qol-options-count {
+  position: absolute;
+  top: 26px;
+  transform: translateX(-50%);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-normal);
+  text-shadow: 0 0 3px var(--background-primary);
+  white-space: nowrap;
+}

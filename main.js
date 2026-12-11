@@ -2,7 +2,9 @@
 // Pen gestures for Excalidraw:
 //  - double tap: toggle eraser <-> last used tool, like Excalidraw already does for fingers
 //    (which only accepts pointerType "touch");
-//  - long press: menu with the preset stroke colors.
+//  - long press: "options mode", the drawing ignores the pen and a swipe picks an action:
+//    up = preset stroke colors, left = undo, right = redo (step by step, like scrubbing).
+//  - auto grid: turns on the grid of the "Set Grid" Excalidraw script in every drawing you open.
 // Keyboard:
 //  - "Insert function plot" command: small cartesian plot of f(x) from x0 to x1.
 // All tweakable values live in settings.json (see DEFAULT_SETTINGS and the README).
@@ -24,14 +26,24 @@ const DEFAULT_SETTINGS = {
     minDistancePx: 8,        // ...but never less than this many px on screen
     maxDistancePx: 30,       // ...and never more than this many px
   },
-  colorMenu: {
+  optionsMode: {
     enabled: true,
     longPressMs: 500,        // long press duration
     maxMovementPx: 8,        // max movement (px) during a long press
+    swipePx: 30,             // distance (px) before a swipe picks its direction
+    undoStepPx: 35,          // left/right: one more undo/redo every this many px
+  },
+  colorMenu: {
+    enabled: true,           // swipe up in options mode opens the colors
     arcRadiusPx: 70,         // radius (px) of the color arc
     arcFromDeg: 165,         // the arc goes from the left (165 degrees)...
     arcToDeg: 15,            // ...to the right (15 degrees), passing above the pen
     swatchSizePx: 38,        // circle diameter (px)
+  },
+  autoGrid: {
+    enabled: true,           // works only when the "Set Grid" Excalidraw script is installed
+    size: 20,                // grid size (the script's "Grid size?")
+    majorFrequency: 5,       // a bold line every this many lines (the script's "Major grid frequency")
   },
   tapDots: {
     remove: true,            // delete the dots drawn by taps and long presses
@@ -50,6 +62,12 @@ const DEFAULT_SETTINGS = {
 };
 
 const EXCALIDRAW_ID = "obsidian-excalidraw-plugin";
+
+// keep a pointer event away from the drawing (our listeners run first, in the capture phase)
+function block(e) {
+  if (e.cancelable && e.type === "pointerdown") e.preventDefault();
+  e.stopPropagation();
+}
 const SKIP_TOOLS = ["selection", "lasso", "text"];
 // Excalidraw's preset colors (used when the drawing has no custom palette)
 const DEFAULT_PICKS = ["#1e1e1e", "#e03131", "#2f9e44", "#1971c2", "#f08c00"];
@@ -67,6 +85,18 @@ function mergeSettings(defaults, user) {
     }
   }
   return out;
+}
+
+// Settings that moved: the long press ones were in colorMenu up to 1.6.
+function migrateSettings(user) {
+  const cm = user && typeof user === "object" ? user.colorMenu : null;
+  if (!cm || typeof cm !== "object") return;
+  for (const key of ["longPressMs", "maxMovementPx"]) {
+    if (!(key in cm)) continue;
+    if (!user.optionsMode || typeof user.optionsMode !== "object") user.optionsMode = {};
+    if (!(key in user.optionsMode)) user.optionsMode[key] = cm[key];
+    delete cm[key];
+  }
 }
 
 // ---------- math: expression parser and plot layout (pure, no Obsidian needed) ----------
@@ -801,6 +831,8 @@ class ExcalidrawQoL extends Plugin {
     this.lpTimer = null;
     this.lpAt = 0;
     this.menu = null;
+    this.opts = null;        // options mode, while the pen is held after a long press
+    this.gridChecked = new WeakMap(); // view -> path of the drawing already checked by auto grid
     await this.loadSettings();
 
     const passive = { capture: true, passive: true };
@@ -808,10 +840,17 @@ class ExcalidrawQoL extends Plugin {
     this.registerDomEvent(window, "pointerdown", (e) => this.onDown(e), active);
     this.registerDomEvent(window, "pointermove", (e) => this.onMove(e), passive);
     this.registerDomEvent(window, "pointerup", (e) => this.onUp(e), passive);
-    this.registerDomEvent(window, "pointercancel", () => this.reset(), passive);
+    this.registerDomEvent(window, "pointercancel", (e) => this.onCancel(e), passive);
     this.registerDomEvent(window, "contextmenu", (e) => this.onContextMenu(e), active);
     this.registerDomEvent(window, "keydown", (e) => e.key === "Escape" && this.closeMenu(), passive);
-    this.registerEvent(this.app.workspace.on("active-leaf-change", () => this.closeMenu()));
+    this.registerEvent(this.app.workspace.on("active-leaf-change", () => {
+      this.closeMenu();
+      this.endOptions();
+      this.checkAutoGrid();
+    }));
+    this.registerEvent(this.app.workspace.on("file-open", () => this.checkAutoGrid()));
+    this.registerEvent(this.app.workspace.on("layout-change", () => this.checkAutoGrid()));
+    this.app.workspace.onLayoutReady(() => this.checkAutoGrid());
     this.addCommand({
       id: "insert-function-plot",
       name: "Insert function plot",
@@ -833,8 +872,10 @@ class ExcalidrawQoL extends Plugin {
   }
 
   onunload() {
+    this.unloaded = true;
     this.reset();
     this.closeMenu();
+    this.endOptions();
   }
 
   // ---------- settings ----------
@@ -859,6 +900,7 @@ class ExcalidrawQoL extends Plugin {
         return;
       }
     }
+    migrateSettings(user);
     this.settings = mergeSettings(DEFAULT_SETTINGS, user);
     // write the file back when it is missing or lacks settings, so it always lists all of them
     const text = JSON.stringify(this.settings, null, 2) + "\n";
@@ -903,6 +945,7 @@ class ExcalidrawQoL extends Plugin {
   }
 
   onDown(e) {
+    if (this.opts) return block(e); // options mode: nothing reaches the drawing
     if (this.menu) {
       if (this.menu.contains(e.target)) return;
       // tap outside the menu: close it without drawing
@@ -921,30 +964,32 @@ class ExcalidrawQoL extends Plugin {
       count = view.excalidrawAPI.getSceneElementsIncludingDeleted().length;
     } catch (_) {}
     this.clearLongPress();
-    this.down = { id: e.pointerId, t: e.timeStamp, x: e.clientX, y: e.clientY, view, count, dist: 0, longPress: false };
-    if (this.settings.colorMenu.enabled) {
-      this.lpTimer = window.setTimeout(() => this.onLongPress(), this.settings.colorMenu.longPressMs);
+    this.down = { id: e.pointerId, t: e.timeStamp, x: e.clientX, y: e.clientY, target: t, view, count, dist: 0 };
+    if (this.settings.optionsMode.enabled) {
+      this.lpTimer = window.setTimeout(() => this.onLongPress(), this.settings.optionsMode.longPressMs);
     }
   }
 
   onMove(e) {
+    if (this.opts) {
+      if (e.pointerId === this.opts.id) this.swipe(e);
+      return block(e);
+    }
     const d = this.down;
     if (!d || e.pointerId !== d.id) return;
     d.dist = Math.max(d.dist, Math.hypot(e.clientX - d.x, e.clientY - d.y));
-    if (d.dist > this.settings.colorMenu.maxMovementPx) this.clearLongPress();
+    if (d.dist > this.settings.optionsMode.maxMovementPx) this.clearLongPress();
   }
 
   onUp(e) {
+    if (this.opts) {
+      if (e.pointerId === this.opts.id) this.releaseOptions(e);
+      return block(e);
+    }
     const d = this.down;
     if (!d || e.pointerId !== d.id) return;
     this.clearLongPress();
     this.down = null;
-    if (d.longPress) {
-      this.lastTap = null;
-      // the stroke started by the long press left a dot behind: remove it
-      window.setTimeout(() => this.removeDotsIfDrawing(d.view, d.count), 50);
-      return;
-    }
     const s = this.settings.doubleTap;
     if (d.dist > s.maxTapMovementPx || e.timeStamp - d.t > s.maxTapDurationMs) {
       this.lastTap = null;
@@ -973,6 +1018,11 @@ class ExcalidrawQoL extends Plugin {
       zoom = view.excalidrawAPI.getAppState().zoom.value || 1;
     } catch (_) {}
     return Math.min(s.maxDistancePx, Math.max(s.minDistancePx, s.distance * zoom));
+  }
+
+  onCancel(e) {
+    if (this.opts && e.pointerId === this.opts.id) this.endOptions();
+    this.reset();
   }
 
   onContextMenu(e) {
@@ -1010,13 +1060,6 @@ class ExcalidrawQoL extends Plugin {
     api.setActiveTool(Object.assign({}, back, { lastActiveTool: null, lastActiveToolBeforeEraser: null }));
   }
 
-  removeDotsIfDrawing(view, countBefore) {
-    const api = view.excalidrawAPI;
-    if (!api) return;
-    const st = api.getAppState();
-    if (st.activeTool && st.activeTool.type === "freedraw") this.removeTapDots(api, st, countBefore);
-  }
-
   // Taps with the freedraw tool leave dots behind: delete them.
   removeTapDots(api, st, countBefore) {
     if (!this.settings.tapDots.remove) return;
@@ -1036,7 +1079,7 @@ class ExcalidrawQoL extends Plugin {
     if (changed) api.updateScene({ elements: next, storeAction: "capture", captureUpdate: "IMMEDIATELY" });
   }
 
-  // ---------- long press: color menu ----------
+  // ---------- long press: options mode ----------
 
   onLongPress() {
     this.lpTimer = null;
@@ -1045,11 +1088,131 @@ class ExcalidrawQoL extends Plugin {
     const api = d.view.excalidrawAPI;
     const st = api && this.usableState(api);
     if (!st) return;
-    d.longPress = true;
+    this.down = null;
     this.lastTap = null;
     this.lpAt = Date.now();
-    this.openMenu(api, st, d.x, d.y);
+    this.stopStroke(api, st, d);
+    this.opts = { id: d.id, view: d.view, api, x: d.x, y: d.y, dir: null, steps: 0, hint: null };
+    this.showHint();
   }
+
+  // Excalidraw started a stroke on pointerdown: hide it and end it now, so the drawing stops
+  // following the pen. The dot is deleted with "NEVER": Excalidraw takes it as already known,
+  // so ending the stroke records nothing. No history entry means undo/redo never bring the dot
+  // back, and the redo list is not cleared (any recorded element change would clear it).
+  stopStroke(api, st, d) {
+    const dot = st.newElement || st.draggingElement; // draggingElement: older Excalidraw
+    if (dot && this.settings.tapDots.remove) {
+      const els = api.getSceneElementsIncludingDeleted().map((el) =>
+        el.id !== dot.id ? el : Object.assign({}, el, {
+          isDeleted: true,
+          version: el.version + 1,
+          versionNonce: Math.floor(Math.random() * 2 ** 31),
+          updated: Date.now(),
+        })
+      );
+      api.updateScene({ elements: els, storeAction: "update", captureUpdate: "NEVER" });
+    }
+    if (typeof PointerEvent !== "function" || !d.target || !d.target.dispatchEvent) return;
+    const up = new PointerEvent("pointerup", {
+      bubbles: true, cancelable: true, composed: true, pointerId: d.id, pointerType: "pen",
+      isPrimary: true, clientX: d.x, clientY: d.y, button: 0, buttons: 0, pressure: 0,
+    });
+    // options mode is not on yet and this.down is cleared: our own onUp ignores it
+    d.target.dispatchEvent(up);
+  }
+
+  // Pen moving in options mode: the first SWIPE px pick the direction, then it stays.
+  swipe(e) {
+    const o = this.opts;
+    const s = this.settings.optionsMode;
+    const dx = e.clientX - o.x;
+    const dy = e.clientY - o.y;
+    if (!o.dir) {
+      if (Math.hypot(dx, dy) < s.swipePx) return;
+      if (Math.abs(dx) >= Math.abs(dy)) o.dir = "x";
+      else if (dy < 0) o.dir = "up";
+      else o.dir = "down"; // free for a future action
+      if (o.dir === "up" && this.settings.colorMenu.enabled) {
+        this.removeHint();
+        this.openMenu(o.api, o.api.getAppState(), o.x, o.y);
+        return;
+      }
+      this.updateHint();
+    }
+    if (o.dir !== "x") return;
+    // left = undo, right = redo; going back toward the start point redoes/undoes again
+    const n = Math.abs(dx) < s.swipePx ? 0 : Math.floor((Math.abs(dx) - s.swipePx) / s.undoStepPx) + 1;
+    const target = dx < 0 ? -n : n;
+    // one step per pointer event, so Excalidraw finishes each one before the next
+    if (target < o.steps && this.history(o, "undo")) o.steps--;
+    else if (target > o.steps && this.history(o, "redo")) o.steps++;
+    this.updateHint();
+  }
+
+  // Same as the undo/redo arrows in Excalidraw's menu. True when something changed.
+  history(o, kind) {
+    const api = o.api;
+    const before = api.getSceneElementsIncludingDeleted();
+    if (api.history && typeof api.history[kind] === "function") api.history[kind]();
+    else {
+      const btn = o.view.containerEl.querySelector && o.view.containerEl.querySelector(`[data-testid="button-${kind}"]`);
+      if (!btn || btn.disabled) return false;
+      btn.click();
+    }
+    return api.getSceneElementsIncludingDeleted() !== before;
+  }
+
+  // Pen lifted in options mode. Over a color circle: pick it.
+  releaseOptions(e) {
+    const o = this.opts;
+    this.endOptions();
+    if (o.dir !== "up" || !this.menu || typeof document.elementFromPoint !== "function") return;
+    const hit = document.elementFromPoint(e.clientX, e.clientY);
+    const sw = hit && this.menuSwatches.find((x) => x.el === hit || x.el.contains(hit));
+    if (sw) this.pickColor(o.api, sw.color);
+  }
+
+  endOptions() {
+    this.removeHint();
+    this.opts = null;
+    this.lastTap = null;
+  }
+
+  // small cross of icons around the pen: what each swipe does
+  showHint() {
+    const o = this.opts;
+    const hint = document.body.createDiv({ cls: "qol-options" });
+    hint.style.left = o.x + "px";
+    hint.style.top = o.y + "px";
+    const items = [["left", "undo-2"], ["right", "redo-2"]];
+    if (this.settings.colorMenu.enabled) items.push(["up", "palette"]);
+    o.hintItems = {};
+    for (const [dir, icon] of items) {
+      const it = hint.createDiv({ cls: `qol-options-item qol-options-${dir}` });
+      if (typeof obsidian.setIcon === "function") obsidian.setIcon(it, icon);
+      o.hintItems[dir] = it;
+    }
+    o.count = hint.createDiv({ cls: "qol-options-count" });
+    o.hint = hint;
+  }
+
+  updateHint() {
+    const o = this.opts;
+    if (!o || !o.hint) return;
+    const active = o.dir === "x" ? (o.steps < 0 ? "left" : o.steps > 0 ? "right" : null) : o.dir;
+    for (const [dir, it] of Object.entries(o.hintItems)) it.toggleClass("is-active", dir === active);
+    o.count.setText(o.steps ? (o.steps > 0 ? "+" : "\u2212") + Math.abs(o.steps) : "");
+  }
+
+  removeHint() {
+    if (this.opts && this.opts.hint) {
+      this.opts.hint.remove();
+      this.opts.hint = null;
+    }
+  }
+
+  // ---------- color menu ----------
 
   openMenu(api, st, x, y) {
     this.closeMenu();
@@ -1067,6 +1230,7 @@ class ExcalidrawQoL extends Plugin {
     const flip = y - margin < 0 ? -1 : 1;
 
     const menu = document.body.createDiv({ cls: "pen-color-menu" });
+    this.menuSwatches = [];
     menu.style.left = cx + "px";
     menu.style.top = y + "px";
     picks.forEach((color, i) => {
@@ -1080,6 +1244,7 @@ class ExcalidrawQoL extends Plugin {
       b.style.top = -flip * radius * Math.sin(a) + "px";
       b.style.animationDelay = i * 25 + "ms";
       if (String(color).toLowerCase() === current) b.addClass("is-active");
+      this.menuSwatches.push({ el: b, color });
       b.addEventListener("click", (ev) => {
         ev.preventDefault();
         this.pickColor(api, color);
@@ -1098,6 +1263,58 @@ class ExcalidrawQoL extends Plugin {
   closeMenu() {
     if (this.menu) this.menu.remove();
     this.menu = null;
+    this.menuSwatches = [];
+  }
+
+  // ---------- auto grid ----------
+
+  // Every drawing that gets opened is checked once (again if it is opened later).
+  checkAutoGrid() {
+    if (!this.settings.autoGrid.enabled) return;
+    for (const leaf of this.app.workspace.getLeavesOfType("excalidraw")) {
+      const view = leaf.view;
+      const path = view && view.file && view.file.path;
+      if (!path || this.gridChecked.get(view) === path) continue;
+      this.gridChecked.set(view, path);
+      this.whenDrawingLoaded(view, path, 0);
+    }
+  }
+
+  // Wait until Excalidraw has loaded the file, otherwise loading it would undo the grid.
+  whenDrawingLoaded(view, path, tries) {
+    if (this.unloaded || !view.file || view.file.path !== path) return;
+    const api = view.excalidrawAPI;
+    const st = api && api.getAppState();
+    const loaded =
+      st && !st.isLoading && view.isLoaded !== false &&
+      !(view.semaphores && view.semaphores.justLoaded) &&
+      (!("textFileViewLoadedFile" in view) || view.textFileViewLoadedFile === view.file);
+    if (loaded) return this.applyGrid(api, st);
+    if (tries < 150) window.setTimeout(() => this.whenDrawingLoaded(view, path, tries + 1), 100);
+  }
+
+  applyGrid(api, st) {
+    if (st.gridModeEnabled || !this.setGridInstalled()) return; // grid already on: leave it alone
+    const s = this.settings.autoGrid;
+    api.updateScene({
+      appState: {
+        gridSize: Math.max(1, Math.round(s.size)),
+        gridStep: Math.max(1, Math.round(s.majorFrequency)),
+        gridModeEnabled: true,
+      },
+      storeAction: "update",
+      captureUpdate: "NEVER", // not an undo step, like the script
+    });
+  }
+
+  // the "Set Grid" script from Excalidraw's script library, anywhere in the script folder
+  setGridInstalled() {
+    const ex = this.app.plugins.plugins[EXCALIDRAW_ID];
+    if (!ex) return false;
+    const folder = String((ex.settings && ex.settings.scriptFolderPath) || "Excalidraw/Scripts").replace(/\/+$/, "");
+    return this.app.vault.getFiles().some(
+      (f) => f.extension === "md" && f.basename === "Set Grid" && f.path.startsWith(folder + "/")
+    );
   }
 
   // ---------- function plot ----------

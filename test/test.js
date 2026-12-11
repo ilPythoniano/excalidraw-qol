@@ -25,24 +25,31 @@ global.window={setTimeout:(f,ms)=>{const id=++tid;timers.push({id,f,at:now+ms});
 function el(){const e={children:[],classes:[],style:{},listeners:{},removed:false,
   createDiv(o){const c=el();c.classes.push(o.cls);c.parent=e;e.children.push(c);return c},
   createEl(tag,o){const c=el();c.tag=tag;c.classes.push(o.cls);c.attr=o.attr;c.parent=e;e.children.push(c);return c},
-  addClass(k){e.classes.push(k)},addEventListener(t,f){e.listeners[t]=f},remove(){e.removed=true},
+  addClass(k){e.classes.push(k)},toggleClass(k,on){e.classes=e.classes.filter(c=>c!==k);if(on)e.classes.push(k)},setText(x){e.text=x},
+  addEventListener(t,f){e.listeners[t]=f},remove(){e.removed=true},
   contains(t){return t===e||e.children.some(c=>c.contains(t))},getBoundingClientRect:()=>({width:250,height:60})};return e}
-global.document={body:el()};
+global.document={body:el(),elementFromPoint:()=>null};
+global.PointerEvent=class{constructor(type,init){Object.assign(this,init);this.type=type;this.synthetic=true}};
 const P=require("../main.js");
-async function mk(tool,{penMode=true,setting=true,palette,zoom=1,files={}}={}){
+async function mk(tool,{penMode=true,setting=true,palette,zoom=1,files={},vaultFiles=[],exSettings={},leaves}={}){
   timers=[];now=0;
   const calls=[];let els=[{id:"a",type:"freedraw",width:200,height:50,isDeleted:false,version:1}];
-  let state={penMode,activeTool:tool,zoom:{value:zoom},currentItemStrokeColor:"#1e1e1e",colorPalette:palette};
-  const api={getSceneElementsIncludingDeleted:()=>els,getAppState:()=>state,
+  let state={penMode,activeTool:tool,zoom:{value:zoom},currentItemStrokeColor:"#1e1e1e",colorPalette:palette,newElement:null};
+  const hist={undo:0,redo:0};let p;
+  const step=(a,b)=>()=>{calls.push(["history",a]);if(hist[a]>0){hist[a]--;hist[b]++;els=[...els]}};
+  const api={getSceneElementsIncludingDeleted:()=>els,getAppState:()=>state,history:{undo:step("undo","redo"),redo:step("redo","undo")},
     setActiveTool:(t)=>{calls.push(["tool",t]);state={...state,activeTool:t}},updateScene:(s)=>{calls.push(["scene",s]);if(s.elements)els=s.elements;if(s.appState)state={...state,...s.appState}}};
-  const canvas={tagName:"CANVAS"};const view={excalidrawAPI:api,containerEl:{contains:(t)=>t===canvas}};
+  // like the browser: our window listener sees the event first, then Excalidraw ends the stroke
+  const canvas={tagName:"CANVAS",dispatchEvent(e){calls.push(["dispatch",e.type,e.clientX,e.clientY]);p.h[e.type](Object.assign({stopPropagation(){},preventDefault(){},target:canvas},e));if(e.type==="pointerup")state={...state,newElement:null}}};const view={excalidrawAPI:api,containerEl:{contains:(t)=>t===canvas}};
   const adapter={files:{...files},async exists(f){return f in this.files},async read(f){return this.files[f]},async write(f,d){this.files[f]=d}};
-  const app={vault:{adapter},workspace:{getLeavesOfType:()=>[{view}],on(){}},plugins:{plugins:{"obsidian-excalidraw-plugin":{settings:{penModeDoubleTapEraser:setting}}}}};
-  const p=new P(app,{dir:"PLUGIN"});await p.onload();
-  const ev=(type,t,x,y,extra={})=>{runUntil(t);let prevented=false;p.h[type](Object.assign({pointerType:"pen",pointerId:1,button:0,target:canvas,timeStamp:t,clientX:x,clientY:y,preventDefault(){prevented=true},stopPropagation(){}},extra));return prevented};
-  const down=(t,x,y,extra)=>{const r=ev("pointerdown",t,x,y,extra);if(!r&&state.activeTool.type==="freedraw"&&(!extra||extra.pointerType!=="touch"))els=[...els,{id:"d"+t,type:"freedraw",width:0,height:0,isDeleted:false,version:1}];return r};
+  const workspace={leaves:leaves||[{view}],ev:{},getLeavesOfType(){return this.leaves},on(n,f){(this.ev[n]=this.ev[n]||[]).push(f)},onLayoutReady(f){f()},trigger(n){(this.ev[n]||[]).forEach(f=>f())}};
+  const app={vault:{adapter,getFiles:()=>vaultFiles},workspace,plugins:{plugins:{"obsidian-excalidraw-plugin":{settings:{penModeDoubleTapEraser:setting,...exSettings}}}}};
+  p=new P(app,{dir:"PLUGIN"});await p.onload();
+  const res={stopped:false};
+  const ev=(type,t,x,y,extra={})=>{runUntil(t);let prevented=false;res.stopped=false;p.h[type](Object.assign({type,pointerType:"pen",pointerId:1,button:0,target:canvas,timeStamp:t,clientX:x,clientY:y,cancelable:true,preventDefault(){prevented=true},stopPropagation(){res.stopped=true}},extra));if(type==="pointerup"&&!res.stopped)state={...state,newElement:null};return prevented};
+  const down=(t,x,y,extra)=>{const r=ev("pointerdown",t,x,y,extra);if(!r&&!res.stopped&&state.activeTool.type==="freedraw"&&(!extra||extra.pointerType!=="touch")){const dot={id:"d"+t,type:"freedraw",width:0,height:0,isDeleted:false,version:1};els=[...els,dot];state={...state,newElement:dot}}return r};
   const tap=(t,x,y,{dur=80,extra}={})=>{down(t,x,y,extra);ev("pointerup",t+dur,x,y,extra)};
-  return {p,calls,tap,down,ev,els:()=>els,state:()=>state,canvas,adapter};
+  return {p,calls,tap,down,ev,els:()=>els,state:()=>state,canvas,adapter,hist,res,view,app};
 }
 (async()=>{
 const tools=(m)=>m.calls.filter(c=>c[0]==="tool");
@@ -60,35 +67,122 @@ m=await mk({type:"eraser",lastActiveTool:fd});m.tap(0,100,100);m.tap(200,100,100
 m=await mk(fd);m.tap(0,100,100);m.tap(500,100,100);runUntil(2000);assert.equal(m.calls.length,0);
 m=await mk(fd);m.down(0,100,100);m.ev("pointermove",20,130,100);m.ev("pointerup",60,130,100);m.tap(150,130,100);runUntil(1000);assert.equal(m.calls.length,0);
 m=await mk(fd);m.tap(0,100,100,{extra:{pointerType:"touch"}});m.tap(200,100,100,{extra:{pointerType:"touch"}});runUntil(2000);assert.equal(m.calls.length,0);
-// 5 long press -> menu, dot removed, color picked, menu closed
-m=await mk(fd);m.down(0,300,300);runUntil(600);
-assert.ok(m.p.menu,"menu open");const sw=m.p.menu.children;assert.equal(sw.length,5);assert.equal(sw[0].style.backgroundColor,"#1e1e1e");assert.ok(sw[0].classes.includes("is-active"));
-m.ev("pointerup",700,300,300);runUntil(1000);assert.deepEqual(m.els().map(e=>[e.id,e.isDeleted]),[["a",false],["d0",true]]);
+// helpers: long press (options mode), then swipe up to the colors
+const lp=(m,x=300,y=300)=>{m.down(0,x,y);runUntil(600)};
+const toColors=(m,x=300,y=300)=>{lp(m,x,y);m.ev("pointermove",650,x,y-40)};
+// 5 long press -> options mode: the dot is hidden before Excalidraw ends the stroke, icons shown, no menu yet
+m=await mk(fd);lp(m);
+assert.ok(m.p.opts,"options mode on");assert.equal(m.p.menu,null);
+const iDel=m.calls.findIndex(c=>c[0]==="scene"&&c[1].elements),iUp=m.calls.findIndex(c=>c[0]==="dispatch");
+assert.ok(iDel>=0&&iUp>iDel,"dot deleted, then the stroke is ended");assert.equal(m.calls[iDel][1].captureUpdate,"NEVER");assert.equal(m.calls[iDel][1].storeAction,"update");
+assert.deepEqual(m.calls[iUp],["dispatch","pointerup",300,300]);assert.ok(m.p.opts,"our own pointerup does not end options mode");
+assert.deepEqual(m.els().map(e=>[e.id,e.isDeleted]),[["a",false],["d0",true]]);
+const hint=m.p.opts.hint;assert.deepEqual(hint.children.filter(c=>c.icon).map(c=>c.icon),["undo-2","redo-2","palette"]);
+// swipe up -> colors around the long press point, icons gone
+m.ev("pointermove",620,302,280);assert.equal(m.p.menu,null,"20px: not yet");assert.ok(m.res.stopped,"moves don't reach the drawing");
+m.ev("pointermove",650,303,260);assert.ok(m.p.menu,"menu open");assert.ok(hint.removed);
+const sw=m.p.menu.children;assert.equal(sw.length,5);assert.equal(sw[0].style.backgroundColor,"#1e1e1e");assert.ok(sw[0].classes.includes("is-active"));
+m.ev("pointerup",700,303,260);assert.ok(m.res.stopped,"the real pointerup is kept from Excalidraw");assert.equal(m.p.opts,null);
 assert.ok(m.p.menu,"menu still open after lifting the pen");
 sw[1].listeners.click({preventDefault(){}});assert.equal(m.state().currentItemStrokeColor,"#e03131");assert.equal(m.p.menu,null);assert.ok(sw[0].parent.removed);
+// 5b lifting the pen on a circle picks it
+m=await mk(fd);toColors(m);document.elementFromPoint=(x,y)=>x===350&&y===230?m.p.menu.children[3]:null;
+m.ev("pointerup",700,350,230);document.elementFromPoint=()=>null;assert.equal(m.state().currentItemStrokeColor,"#1971c2");assert.equal(m.p.menu,null);
 // 6 tap outside the menu closes it without drawing
-m=await mk(fd);m.down(0,300,300);runUntil(600);m.ev("pointerup",700,300,300);runUntil(1000);const n=m.els().length;
+m=await mk(fd);toColors(m);m.ev("pointerup",700,300,260);runUntil(1000);const n=m.els().length;
 assert.equal(m.down(1200,50,50),true);assert.equal(m.p.menu,null);assert.equal(m.els().length,n);
 // 7 contextmenu blocked right after a long press
 m=await mk(fd);m.down(0,300,300);let pd=false;runUntil(600);m.p.h.contextmenu({preventDefault(){pd=true},stopPropagation(){}});assert.ok(pd);
-// 8 press with movement does not open the menu; custom palette is used; picking a color from the eraser goes back to the pen
-m=await mk(fd);m.down(0,300,300);m.ev("pointermove",100,320,300);runUntil(800);assert.equal(m.p.menu,null);
-m=await mk({type:"eraser",lastActiveTool:fd},{palette:{topPicks:{elementStroke:["#000","#f0f"]}}});m.down(0,300,300);runUntil(600);
+// 8 press with movement: no options mode; custom palette is used; picking a color from the eraser goes back to the pen
+m=await mk(fd);m.down(0,300,300);m.ev("pointermove",100,320,300);runUntil(800);assert.equal(m.p.opts,null);assert.ok(!m.calls.some(c=>c[0]==="dispatch"));
+m=await mk({type:"eraser",lastActiveTool:fd},{palette:{topPicks:{elementStroke:["#000","#f0f"]}}});toColors(m);
 assert.equal(m.p.menu.children.length,2);m.p.menu.children[1].listeners.click({preventDefault(){}});assert.equal(m.state().currentItemStrokeColor,"#f0f");assert.equal(m.state().activeTool.type,"freedraw");
-// 9 selection tool / penMode off: no menu
-for(const [t,o] of [[{type:"selection"},{}],[fd,{penMode:false}]]){m=await mk(t,o);m.down(0,300,300);runUntil(800);assert.equal(m.p.menu,null)}
+// 9 selection tool / penMode off: no options mode
+for(const [tl,o] of [[{type:"selection"},{}],[fd,{penMode:false}]]){m=await mk(tl,o);lp(m);assert.equal(m.p.opts,null);assert.equal(m.calls.length,0)}
 // 10 a quick tap after a long press is not a double tap
-m=await mk(fd);m.down(0,300,300);runUntil(600);m.ev("pointerup",650,300,300);m.p.closeMenu();m.tap(700,300,300);runUntil(1500);assert.equal(tools(m).length,0);
+m=await mk(fd);lp(m);m.ev("pointerup",650,300,300);m.tap(700,300,300);runUntil(1500);assert.equal(tools(m).length,0);
 console.log("OK: scenarios 1-10 passed");
-// 11 circles on an upper half circle centered on the pen
-m=await mk(fd);m.down(0,500,400);runUntil(600);
+// 11 circles on an upper half circle centered on the long press point
+m=await mk(fd);toColors(m,500,400);
 const mn=m.p.menu;assert.equal(mn.style.left,"500px");assert.equal(mn.style.top,"400px");
 const pts=mn.children.map(c=>[parseFloat(c.style.left),parseFloat(c.style.top)]);
 for(const [x,y] of pts){assert.ok(Math.abs(Math.hypot(x,y)-75)<0.01,"on the circle");assert.ok(y<0,"above the pen")}
 assert.ok(pts[0][0]<0&&pts[4][0]>0&&Math.abs(pts[2][0])<1e-9,"left to right, middle one on top");
 // 12 near the top edge: arc below
-m=await mk(fd);m.down(0,500,30);runUntil(600);assert.ok(m.p.menu.children.every(c=>parseFloat(c.style.top)>0));
+m=await mk(fd);lp(m,500,30);m.ev("pointermove",650,500,-10);assert.ok(m.p.menu.children.every(c=>parseFloat(c.style.top)>0));
 console.log("OK: scenarios 11-12 (arc) passed");
+
+// 41 swipe left = undo, step by step; back to the right = redo; one step per pointer event
+m=await mk(fd);m.hist.undo=3;lp(m);
+const H=()=>m.calls.filter(c=>c[0]==="history").map(c=>c[1]).join(",");
+m.ev("pointermove",610,285,300);assert.equal(H(),"","15px: nothing yet");
+m.ev("pointermove",620,270,300);assert.equal(H(),"undo");assert.equal(m.p.opts.steps,-1);assert.ok(m.res.stopped);
+assert.ok(m.p.opts.hintItems.left.classes.includes("is-active"));assert.equal(m.p.opts.count.text,"−1");
+m.ev("pointermove",630,268,330);assert.equal(H(),"undo","same step, vertical moves ignored once going sideways");assert.equal(m.p.menu,null);
+m.ev("pointermove",640,235,300);assert.equal(m.p.opts.steps,-2);
+m.ev("pointermove",650,150,300);m.ev("pointermove",660,150,300);m.ev("pointermove",670,150,300);
+assert.equal(m.p.opts.steps,-3,"only 3 things to undo");assert.equal(m.hist.undo,0);
+m.ev("pointermove",680,250,300);assert.equal(m.p.opts.steps,-2,"coming back: redo");assert.equal(m.hist.redo,2);
+for(let i=0;i<5;i++)m.ev("pointermove",690+i,300,300);assert.equal(m.p.opts.steps,0,"back at the start: all redone");assert.equal(m.hist.redo,0);
+assert.equal(m.p.opts.count.text,"");
+m.ev("pointermove",700,400,300);assert.equal(m.p.opts.steps,0,"nothing to redo");
+{const h41=m.p.opts.hint;m.ev("pointerup",710,400,300);assert.equal(m.p.opts,null);assert.ok(h41.removed,"icons removed");assert.ok(m.res.stopped)}
+// 42 swipe right first = redo
+m=await mk(fd);m.hist.redo=1;lp(m);m.ev("pointermove",620,335,300);assert.equal(m.hist.redo,0);assert.equal(m.p.opts.steps,1);assert.equal(m.p.opts.count.text,"+1");
+// 43 swipe down: nothing for now; lifting without a swipe: nothing
+m=await mk(fd);m.hist.undo=1;lp(m);m.ev("pointermove",620,300,350);m.ev("pointermove",630,200,350);m.ev("pointerup",640,200,350);
+assert.equal(m.hist.undo,1);assert.equal(m.p.menu,null);assert.equal(m.p.opts,null);
+m=await mk(fd);lp(m);m.ev("pointerup",900,300,300);assert.equal(m.p.menu,null);assert.equal(m.p.opts,null);
+// 44 in options mode other pointers (a finger, the palm) don't reach the drawing either
+m=await mk(fd);lp(m);assert.equal(m.down(700,50,50,{pointerType:"touch",pointerId:2}),true);assert.ok(m.res.stopped);
+m.ev("pointermove",710,60,60,{pointerType:"touch",pointerId:2});assert.ok(m.res.stopped);assert.equal(m.p.opts.dir,null,"finger moves don't swipe");
+// 45 pointercancel ends options mode
+m=await mk(fd);lp(m);const hc=m.p.opts.hint;m.ev("pointercancel",700,300,300);assert.equal(m.p.opts,null);assert.ok(hc.removed);
+// 46 older Excalidraw without api.history: the undo button is clicked
+m=await mk(fd);delete m.view.excalidrawAPI.history;let clicks=0;
+m.view.containerEl.querySelector=(q)=>q==='[data-testid="button-undo"]'?{disabled:false,click(){clicks++;m.view.excalidrawAPI.updateScene({elements:[...m.els()]})}}:null;
+lp(m);m.ev("pointermove",620,265,300);assert.equal(clicks,1);assert.equal(m.p.opts.steps,-1);
+m.ev("pointermove",630,400,300);m.ev("pointermove",640,400,300);assert.equal(m.p.opts.steps,-1,"no redo button: stays");
+// 47 tapDots.remove off: the long press dot stays, the stroke is still ended
+m=await mk(fd,{files:{"PLUGIN/settings.json":JSON.stringify({tapDots:{remove:false}})}});lp(m);
+assert.ok(m.els().every(e=>!e.isDeleted));assert.ok(m.calls.some(c=>c[0]==="dispatch"));
+// 48 settings from 1.6: the long press values move from colorMenu to optionsMode
+m=await mk(fd,{files:{"PLUGIN/settings.json":JSON.stringify({colorMenu:{longPressMs:700,maxMovementPx:12,swatchSizePx:44}})}});
+const mig=JSON.parse(m.adapter.files["PLUGIN/settings.json"]);
+assert.equal(mig.optionsMode.longPressMs,700);assert.equal(mig.optionsMode.maxMovementPx,12);assert.ok(!("longPressMs" in mig.colorMenu)&&!("maxMovementPx" in mig.colorMenu));
+assert.equal(mig.colorMenu.swatchSizePx,44);m.down(0,300,300);runUntil(650);assert.equal(m.p.opts,null);runUntil(750);assert.ok(m.p.opts);
+console.log("OK: scenarios 41-48 (options mode: undo/redo, blocking, settings) passed");
+
+// 49-55 auto grid
+const SG={path:"Excalidraw/Scripts/Downloaded/Set Grid.md",basename:"Set Grid",extension:"md"};
+const drawing=(path,{grid=false,loaded=true}={})=>{const file={path};const v={file,isLoaded:loaded,semaphores:{justLoaded:false},textFileViewLoadedFile:loaded?file:null,ups:[]};
+  let st={gridModeEnabled:grid,gridSize:20,gridStep:5,isLoading:false};
+  v.excalidrawAPI={getAppState:()=>st,updateScene:(s)=>{v.ups.push(s);st={...st,...s.appState}}};v.st=()=>st;return v};
+// 49 drawing opened with the script installed: grid on, sizes from settings, not an undo step
+{const d=drawing("a.excalidraw.md");m=await mk(fd,{vaultFiles:[SG],leaves:[{view:d}],files:{"PLUGIN/settings.json":JSON.stringify({autoGrid:{size:40,majorFrequency:4}})}});
+ assert.equal(d.ups.length,1);assert.deepEqual(d.ups[0].appState,{gridSize:40,gridStep:4,gridModeEnabled:true});assert.equal(d.ups[0].captureUpdate,"NEVER");
+ m.app.workspace.trigger("file-open");m.app.workspace.trigger("layout-change");assert.equal(d.ups.length,1,"checked once per opening")}
+// 50 grid already on: left as it is
+{const d=drawing("a.excalidraw.md",{grid:true});await mk(fd,{vaultFiles:[SG],leaves:[{view:d}]});assert.equal(d.ups.length,0)}
+// 51 script missing, in another folder, or Excalidraw missing: nothing
+{const d=drawing("a.excalidraw.md");await mk(fd,{vaultFiles:[{path:"notes/x.md",basename:"x",extension:"md"}],leaves:[{view:d}]});assert.equal(d.ups.length,0)}
+{const d=drawing("a.excalidraw.md");await mk(fd,{vaultFiles:[{path:"Other/Set Grid.md",basename:"Set Grid",extension:"md"}],leaves:[{view:d}]});assert.equal(d.ups.length,0)}
+{const d=drawing("a.excalidraw.md");await mk(fd,{vaultFiles:[{path:"My/Scripts/Set Grid.md",basename:"Set Grid",extension:"md"}],exSettings:{scriptFolderPath:"My/Scripts/"},leaves:[{view:d}]});assert.equal(d.ups.length,1,"custom script folder")}
+{const d=drawing("a.excalidraw.md");const mm=await mk(fd,{vaultFiles:[SG],leaves:[]});delete mm.app.plugins.plugins["obsidian-excalidraw-plugin"];mm.app.workspace.leaves=[{view:d}];mm.app.workspace.trigger("file-open");assert.equal(d.ups.length,0)}
+// 52 waits for Excalidraw to finish loading the file
+{const d=drawing("a.excalidraw.md",{loaded:false});d.semaphores.justLoaded=true;await mk(fd,{vaultFiles:[SG],leaves:[{view:d}]});runUntil(300);assert.equal(d.ups.length,0,"not loaded yet");
+ d.isLoaded=true;runUntil(600);assert.equal(d.ups.length,0,"previous file still shown");d.textFileViewLoadedFile=d.file;runUntil(900);assert.equal(d.ups.length,0,"justLoaded");
+ d.semaphores.justLoaded=false;runUntil(1200);assert.equal(d.ups.length,1)}
+// 53 another file in the same tab: checked again; the old wait stops when the file changes
+{const d=drawing("a.excalidraw.md",{loaded:false});m=await mk(fd,{vaultFiles:[SG],leaves:[{view:d}]});
+ d.file={path:"b.excalidraw.md"};d.textFileViewLoadedFile=d.file;d.isLoaded=true;m.app.workspace.trigger("file-open");assert.equal(d.ups.length,1);runUntil(2000);assert.equal(d.ups.length,1,"the wait for a.excalidraw.md does nothing")
+ d.st().gridModeEnabled=false;d.file={path:"a.excalidraw.md"};d.textFileViewLoadedFile=d.file;m.app.workspace.trigger("file-open");assert.equal(d.ups.length,2,"a opened again")}
+// 54 turned off in settings
+{const d=drawing("a.excalidraw.md");await mk(fd,{vaultFiles:[SG],leaves:[{view:d}],files:{"PLUGIN/settings.json":JSON.stringify({autoGrid:{enabled:false}})}});assert.equal(d.ups.length,0)}
+// 55 gives up after 15 s if the drawing never loads, and stops after unload
+{const d=drawing("a.excalidraw.md",{loaded:false});m=await mk(fd,{vaultFiles:[SG],leaves:[{view:d}]});runUntil(20000);assert.equal(timers.length,0,"no timer left");
+ const d2=drawing("c.excalidraw.md",{loaded:false});m.app.workspace.leaves=[{view:d2}];m.app.workspace.trigger("file-open");m.p.onunload();d2.isLoaded=true;d2.textFileViewLoadedFile=d2.file;runUntil(25000);assert.equal(d2.ups.length,0)}
+console.log("OK: scenarios 49-55 (auto grid) passed");
 
 // 13 double tap area follows the zoom, within 8..30 px
 const dt=async(z,dy)=>{const m=await mk(fd,{zoom:z});m.tap(0,100,100);m.tap(200,100,100+dy);runUntil(1000);return tools(m).length===1};
@@ -101,11 +195,11 @@ console.log("OK: scenario 13 (zoom) passed");
 
 // 14 settings.json: created with all defaults when missing
 m=await mk(fd);const written=JSON.parse(m.adapter.files["PLUGIN/settings.json"]);
-assert.deepEqual(Object.keys(written),["doubleTap","colorMenu","tapDots","functionPlot"]);assert.equal(written.doubleTap.distance,16);assert.equal(written.colorMenu.swatchSizePx,38);
+assert.deepEqual(Object.keys(written),["doubleTap","optionsMode","colorMenu","autoGrid","tapDots","functionPlot"]);assert.equal(written.doubleTap.distance,16);assert.equal(written.colorMenu.swatchSizePx,38);
 // 15 partial / wrong-typed user file: user values kept, wrong types reset, missing keys added, unknown keys kept
 m=await mk(fd,{files:{"PLUGIN/settings.json":JSON.stringify({doubleTap:{distance:40,maxGapMs:"fast"},myNote:"hi"})}});
 const merged=JSON.parse(m.adapter.files["PLUGIN/settings.json"]);
-assert.equal(merged.doubleTap.distance,40);assert.equal(merged.doubleTap.maxGapMs,300);assert.equal(merged.colorMenu.longPressMs,500);assert.equal(merged.myNote,"hi");
+assert.equal(merged.doubleTap.distance,40);assert.equal(merged.doubleTap.maxGapMs,300);assert.equal(merged.optionsMode.longPressMs,500);assert.equal(merged.myNote,"hi");
 m.tap(0,100,100);m.tap(200,100,129);runUntil(1000);assert.equal(tools(m).length,1,"distance 40 at zoom 1 -> capped at 30px, 29px works");
 // 16 complete file is not rewritten
 const full=JSON.stringify(written,null,2)+"\n";const weird=full.replace("{","{ ");m=await mk(fd,{files:{"PLUGIN/settings.json":weird}});assert.equal(m.adapter.files["PLUGIN/settings.json"],weird);
@@ -118,11 +212,13 @@ m.tap(0,100,100);m.tap(200,100,100);runUntil(1000);assert.equal(tools(m).length,
  ro.tap(0,100,100);ro.tap(200,100,100);runUntil(1000);assert.equal(tools(ro).length,1,"gestures work")}
 // 18 feature switches
 m=await mk(fd,{files:{"PLUGIN/settings.json":JSON.stringify({doubleTap:{enabled:false}})}});m.tap(0,100,100);m.tap(200,100,100);runUntil(1000);assert.equal(m.calls.length,0);
-m=await mk(fd,{files:{"PLUGIN/settings.json":JSON.stringify({colorMenu:{enabled:false}})}});m.down(0,300,300);runUntil(800);assert.equal(m.p.menu,null);
+m=await mk(fd,{files:{"PLUGIN/settings.json":JSON.stringify({optionsMode:{enabled:false}})}});lp(m);assert.equal(m.p.opts,null);assert.equal(m.calls.length,0);
+m=await mk(fd,{files:{"PLUGIN/settings.json":JSON.stringify({colorMenu:{enabled:false}})}});lp(m);assert.ok(m.p.opts);
+assert.deepEqual(m.p.opts.hint.children.filter(c=>c.icon).map(c=>c.icon),["undo-2","redo-2"],"no palette icon");m.ev("pointermove",650,300,240);assert.equal(m.p.menu,null);
 m=await mk(fd,{files:{"PLUGIN/settings.json":JSON.stringify({tapDots:{remove:false}})}});m.tap(0,100,100);m.tap(200,100,100);runUntil(1000);assert.equal(tools(m).length,1);assert.ok(m.els().every(e=>!e.isDeleted));
 // 19 long press time and swatch size from settings
-m=await mk(fd,{files:{"PLUGIN/settings.json":JSON.stringify({colorMenu:{longPressMs:900,swatchSizePx:50}})}});m.down(0,300,300);runUntil(600);assert.equal(m.p.menu,null);runUntil(950);
-assert.ok(m.p.menu);assert.equal(m.p.menu.children[0].style.width,"50px");assert.equal(m.p.menu.children[0].style.margin,"-25px 0 0 -25px");
+m=await mk(fd,{files:{"PLUGIN/settings.json":JSON.stringify({optionsMode:{longPressMs:900},colorMenu:{swatchSizePx:50}})}});m.down(0,300,300);runUntil(600);assert.equal(m.p.opts,null);runUntil(950);
+assert.ok(m.p.opts);m.ev("pointermove",960,300,250);assert.ok(m.p.menu);assert.equal(m.p.menu.children[0].style.width,"50px");assert.equal(m.p.menu.children[0].style.margin,"-25px 0 0 -25px");
 // 20 reload command picks up edits
 m=await mk(fd);m.adapter.files["PLUGIN/settings.json"]=JSON.stringify({doubleTap:{enabled:false}});await m.p.cmds["reload-settings"].callback();assert.equal(m.p.settings.doubleTap.enabled,false);
 console.log("OK: scenarios 14-20 (settings.json) passed");

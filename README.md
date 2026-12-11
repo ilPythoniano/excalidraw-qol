@@ -12,7 +12,7 @@ If something breaks or doesn't work on your setup, please open an issue.
 
 ## Features
 
-The pen gestures (double tap and long press) work only with a **pen** (stylus) and only when Excalidraw's **pen mode** is active. Touch and mouse behave exactly as before.
+The pen gestures (double tap and long press) work only with a **pen** (stylus) and only when Excalidraw's **pen mode** is active. Touch and mouse behave as before, except while options mode (below) is on: then nothing reaches the drawing, fingers included.
 
 ### Double tap to toggle the eraser
 
@@ -26,13 +26,36 @@ Excalidraw already lets you double tap with your **finger** to switch between th
 
 Tip: when switching back from the eraser, tap on an empty area, otherwise the eraser deletes whatever is under the pen tip.
 
-### Long press to pick a color
+### Long press for options (swipe menu)
 
-- Press and hold the pen on the canvas (without moving) for about half a second.
-- The preset stroke colors appear in a half circle above the pen tip, the same ones you see in Excalidraw's color panel. If your drawing has a custom palette, that one is used.
-- Tap a color: the pen switches to it and the menu closes.
+Press and hold the pen on the canvas, without moving, for about half a second. Small icons appear around the pen tip: you are in **options mode**. While you keep the pen down, nothing gets drawn, and a swipe picks what to do:
+
+| Swipe | What it does |
+|---|---|
+| Left | **Undo**, like Excalidraw's back arrow (or Ctrl+Z). Keep moving left to undo more, one step every few millimeters. |
+| Right | **Redo**, like the forward arrow. If you went left first, coming back to the right redoes what you just undid. |
+| Up | Opens the **colors**. |
+| Down | Nothing yet. |
+
+A small number under the pen shows how many steps you have undone (−) or redone (+). Lift the pen to leave options mode. The dot the pen leaves when you start holding is removed, and it never shows up in the undo history.
+
+The colors:
+
+- The preset stroke colors appear in a half circle above the point where you held the pen, the same ones you see in Excalidraw's color panel. If your drawing has a custom palette, that one is used.
+- Keep swiping up onto a color and lift the pen, or lift it and then tap a color: the pen switches to it and the menu closes.
 - Tap anywhere else, or press Esc, to close the menu without drawing.
 - If you were using the eraser, picking a color also brings you back to your previous tool.
+
+### Auto grid
+
+For people who use the **Set Grid** script from Excalidraw's script library (it sets the size of the background grid).
+
+- Every time you open a drawing, the grid is turned on with your size, so you don't have to run the script on every new sheet.
+- If the drawing already has the grid on, it is left exactly as it is, size included.
+- It only works when the Set Grid script is installed from Excalidraw's script library (it can be anywhere in your Excalidraw script folder). Without it, nothing happens.
+- Size and bold line frequency are set in [Settings](#settings) (`autoGrid`), the same two values the script asks for.
+
+Note: turning the grid off in a drawing lasts until you close it. The next time you open it, the grid is turned back on. To stop that, turn off `autoGrid`.
 
 ### Function plot
 
@@ -168,17 +191,35 @@ Distances marked "px" are screen pixels. Times are in milliseconds.
 | `minDistancePx` | `8` | The distance never gets smaller than this on screen (when zoomed out). |
 | `maxDistancePx` | `30` | The distance never gets bigger than this on screen (when zoomed in). |
 
+### `optionsMode`
+
+| Setting | Default | What it does |
+|---|---|---|
+| `enabled` | `true` | Turn the long press (options mode) on or off. |
+| `longPressMs` | `500` | How long to hold the pen before options mode starts. |
+| `maxMovementPx` | `8` | How much the pen can move while holding. Moving more is a normal stroke. |
+| `swipePx` | `30` | How far the pen has to move before a swipe counts and its direction is chosen. |
+| `undoStepPx` | `35` | When swiping left or right, one more undo/redo every this many px. |
+
+Up to version 1.6 `longPressMs` and `maxMovementPx` were in `colorMenu`: they are moved here automatically.
+
 ### `colorMenu`
 
 | Setting | Default | What it does |
 |---|---|---|
-| `enabled` | `true` | Turn the long press color menu on or off. |
-| `longPressMs` | `500` | How long to hold the pen before the menu opens. |
-| `maxMovementPx` | `8` | How much the pen can move while holding. Moving more is a normal stroke. |
+| `enabled` | `true` | Swiping up in options mode opens the colors. Set to `false` to turn that off. |
 | `arcRadiusPx` | `70` | Minimum radius of the half circle of colors. With many colors it grows so the circles don't overlap. |
 | `arcFromDeg` | `165` | Where the half circle starts (left side). 180 is level with the pen tip. |
 | `arcToDeg` | `15` | Where the half circle ends (right side). 0 is level with the pen tip. |
 | `swatchSizePx` | `38` | Diameter of each color circle. |
+
+### `autoGrid`
+
+| Setting | Default | What it does |
+|---|---|---|
+| `enabled` | `true` | Turn the grid on in every drawing you open. Needs the Set Grid script. |
+| `size` | `20` | Grid size, in drawing units (the script's "Grid size?"). |
+| `majorFrequency` | `5` | A bold line every this many lines (the script's "Major grid frequency"). |
 
 ### `tapDots`
 
