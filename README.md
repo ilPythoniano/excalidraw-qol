@@ -16,11 +16,13 @@ At a glance:
 
 - **Pen double tap**: switch between the eraser and your tool.
 - **Pen long press + swipe**: undo (left), redo (right), colors (up), tools (down).
+- **Hold at the end of a stroke**: the stroke becomes a straight line.
+- **Two finger tap**: undo.
 - **Shape**: draw a circle, rectangle, triangle... by hand and get a clean one.
 - **Auto grid**: the grid of the Set Grid script in every drawing, automatically.
 - **Function plot**: type a function (or several, with names, derivatives and their crossings) and get a small plot.
 
-The pen gestures (double tap and long press) work only with a **pen** (stylus) and only when Excalidraw's **pen mode** is active. Touch and mouse behave as before, except while options mode (below) is on: then nothing reaches the drawing, fingers included.
+The gestures work only when Excalidraw's **pen mode** is active (pen mode turns on by itself the first time you draw with a pen). The pen gestures need a **pen** (stylus). Touch and mouse behave as before, except for the two finger tap (undo), and while options mode (below) is on: then nothing reaches the drawing, fingers included.
 
 ### Double tap to toggle the eraser
 
@@ -55,6 +57,24 @@ The colors:
 - If you were using the eraser, picking a color also brings you back to your previous tool.
 
 The tools menu works the same way: a column of buttons appears below the pen (above it near the bottom of the screen). Keep swiping onto a button and lift the pen, or lift it and tap the button. **Function plot** opens the plot dialog, and the plot is drawn near where you held the pen. **Shape** turns your next stroke into a clean shape (see below).
+
+### Hold to straighten a line
+
+Draw a stroke and, **without lifting the pen**, keep it still for a moment (0.7 seconds): the stroke becomes a straight line from where you started to where the pen is.
+
+- Almost horizontal or vertical lines become exactly horizontal or vertical.
+- After the line appears you can lift the pen: moving it before lifting doesn't draw anything.
+- It only happens with the pen tool, and only for strokes longer than a few millimeters, so dots and short marks are never touched. Writing is safe as long as you don't stop with the pen down in the middle of a word.
+- One undo brings back your hand-drawn stroke.
+- The waiting time and how still the pen has to be are in [Settings](#settings) (`straightLine`).
+
+### Two finger tap to undo
+
+Tap the drawing with **two fingers** at the same time: it undoes the last thing you did, exactly like Ctrl+Z or Excalidraw's back arrow. Tap again to undo more.
+
+- Only a quick tap counts: if the fingers move (pinch to zoom, pan) or stay down longer, nothing is undone.
+- Three fingers, or one finger, do nothing.
+- Only in pen mode, where fingers don't draw. Without pen mode the first finger would start a stroke.
 
 ### Shape: turn a stroke into a clean shape
 
@@ -262,12 +282,30 @@ Up to version 1.6 `longPressMs` and `maxMovementPx` were in `colorMenu`: they ar
 |---|---|---|
 | `enabled` | `true` | Swiping down in options mode opens the tools menu. Set to `false` to turn that off. |
 
+### `straightLine`
+
+| Setting | Default | What it does |
+|---|---|---|
+| `enabled` | `true` | Turn "hold to straighten" on or off. |
+| `holdMs` | `700` | How long to keep the pen still at the end of the stroke. |
+| `stillPx` | `5` | The pen counts as still while it moves less than this. |
+| `minLengthPx` | `20` | Only strokes longer than this (from where they started) are straightened. |
+
+### `twoFingerTap`
+
+| Setting | Default | What it does |
+|---|---|---|
+| `enabled` | `true` | Turn the two finger tap (undo) on or off. |
+| `maxDurationMs` | `300` | From the first finger touching to the last one lifting. |
+| `maxGapMs` | `150` | Max time between the two fingers touching. |
+| `maxMovementPx` | `12` | Max movement of each finger. Moving more is a pinch or a pan. |
+
 ### `shapes`
 
 | Setting | Default | What it does |
 |---|---|---|
-| `roughness` | `0` | Look of the shapes: `0` clean lines, `1` hand-drawn, `2` very hand-drawn (Excalidraw's "sloppiness"). |
-| `widthScale` | `2` | Line width of the shape = pen width × this. Excalidraw draws pen ink about twice as thick as shape lines with the same width, so 2 makes them look alike. |
+| `roughness` | `0` | Look of the shapes and straightened lines: `0` clean lines, `1` hand-drawn, `2` very hand-drawn (Excalidraw's "sloppiness"). |
+| `widthScale` | `2` | Line width of the shape (and of the straightened line) = pen width × this. Excalidraw draws pen ink about twice as thick as shape lines with the same width, so 2 makes them look alike. |
 
 ### `autoGrid`
 

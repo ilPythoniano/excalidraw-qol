@@ -41,7 +41,7 @@ async function mk(tool,{penMode=true,setting=true,palette,zoom=1,files={},vaultF
   const api={getSceneElementsIncludingDeleted:()=>els,getAppState:()=>state,history:{undo:step("undo","redo"),redo:step("redo","undo")},
     setActiveTool:(t)=>{calls.push(["tool",t]);state={...state,activeTool:t}},updateScene:(s)=>{calls.push(["scene",s]);if(s.elements)els=s.elements;if(s.appState)state={...state,...s.appState}}};
   // like the browser: our window listener sees the event first, then Excalidraw ends the stroke
-  const canvas={tagName:"CANVAS",dispatchEvent(e){calls.push(["dispatch",e.type,e.clientX,e.clientY]);p.h[e.type](Object.assign({stopPropagation(){},preventDefault(){},target:canvas},e));if(e.type==="pointerup")state={...state,newElement:null}}};const view={excalidrawAPI:api,containerEl:{contains:(t)=>t===canvas}};
+  const canvas={tagName:"CANVAS",dispatchEvent(e){calls.push(["dispatch",e.type,e.clientX,e.clientY]);let stopped=false;p.h[e.type](Object.assign({stopPropagation(){stopped=true},preventDefault(){},target:canvas},e));if(e.type==="pointerup"&&!stopped)state={...state,newElement:null}}};const view={excalidrawAPI:api,containerEl:{contains:(t)=>t===canvas}};
   const adapter={files:{...files},async exists(f){return f in this.files},async read(f){return this.files[f]},async write(f,d){this.files[f]=d}};
   const workspace={leaves:leaves||[{view}],ev:{},getLeavesOfType(){return this.leaves},on(n,f){(this.ev[n]=this.ev[n]||[]).push(f)},onLayoutReady(f){f()},trigger(n){(this.ev[n]||[]).forEach(f=>f())}};
   const app={vault:{adapter,getFiles:()=>vaultFiles},workspace,plugins:{plugins:{"obsidian-excalidraw-plugin":{settings:{penModeDoubleTapEraser:setting,...exSettings}}}}};
@@ -95,7 +95,7 @@ assert.equal(m.down(1200,50,50),true);assert.equal(m.p.menu,null);assert.equal(m
 // 7 contextmenu blocked right after a long press
 m=await mk(fd);m.down(0,300,300);let pd=false;runUntil(600);m.p.h.contextmenu({preventDefault(){pd=true},stopPropagation(){}});assert.ok(pd);
 // 8 press with movement: no options mode; custom palette is used; picking a color from the eraser goes back to the pen
-m=await mk(fd);m.down(0,300,300);m.ev("pointermove",100,320,300);runUntil(800);assert.equal(m.p.opts,null);assert.ok(!m.calls.some(c=>c[0]==="dispatch"));
+m=await mk(fd,{files:{"PLUGIN/settings.json":JSON.stringify({straightLine:{enabled:false}})}});m.down(0,300,300);m.ev("pointermove",100,320,300);runUntil(800);assert.equal(m.p.opts,null);assert.ok(!m.calls.some(c=>c[0]==="dispatch"));
 m=await mk({type:"eraser",lastActiveTool:fd},{palette:{topPicks:{elementStroke:["#000","#f0f"]}}});toColors(m);
 assert.equal(m.p.menu.children.length,2);m.p.menu.children[1].listeners.click({preventDefault(){}});assert.equal(m.state().currentItemStrokeColor,"#f0f");assert.equal(m.state().activeTool.type,"freedraw");
 // 9 selection tool / penMode off: no options mode
@@ -263,6 +263,49 @@ const stroke=(m,t,pts,{strokeColor="#e03131",strokeWidth=2,groupIds=["g1"]}={})=
  sd=5;const ln=RS(poly([[0,0],[200,6]],{closed:false,noise:3}));assert.ok(Math.abs(ln.points[1][1]-ln.points[0][1])<1e-9,"almost flat line snaps flat")}
 console.log("OK: scenarios 56-62 (shape) passed");
 
+// 69-71 hold at the end of a stroke: straight line
+{const holdStroke=(m,{pts,moves,still=[[201,141],[203,139]],t0=0}={})=>{m.down(t0,100,100);const el=m.els().at(-1);
+   Object.assign(el,{x:0,y:0,points:pts,strokeColor:"#1971c2",strokeWidth:1,opacity:100,groupIds:[],frameId:null});
+   let t=t0;for(const [x,y] of moves){t+=40;m.ev("pointermove",t,x,y)}for(const [x,y] of still){t+=100;m.ev("pointermove",t,x,y)}return {el,t}};
+ const path=Array.from({length:30},(_,i)=>[i*5,i*1.5+Math.sin(i)*3]);
+ // 69 the stroke ends, a line from start to end replaces it in one undo step; the rest of the contact is ignored
+ let r=shapeEA();m=await mk(fd);let {el,t}=holdStroke(m,{pts:path,moves:[[140,110],[180,130],[200,140]]});
+ runUntil(t+450);assert.ok(!m.calls.some(c=>c[0]==="dispatch"),"not yet: 700 ms from the last real movement (t=120) is 820");runUntil(t+510);
+ assert.deepEqual(m.calls.find(c=>c[0]==="dispatch"),["dispatch","pointerup",203,139],"Excalidraw's stroke ended where the pen is");
+ assert.equal(m.state().newElement,null,"our own pointerup reached Excalidraw");runUntil(t+700);
+ const up=m.calls.filter(c=>c[0]==="scene").at(-1)[1];assert.equal(up.captureUpdate,"IMMEDIATELY");assert.ok(up.elements.find(e=>e.id===el.id).isDeleted);
+ let made=up.elements.at(-1);assert.equal(made.type,"line");assert.deepEqual(made.pts[0],path[0]);nearS(Math.hypot(...made.pts[1]),Math.hypot(...path.at(-1)),"length");
+ assert.equal(r.style.strokeColor,"#1971c2");assert.equal(r.style.strokeWidth,2);
+ m.ev("pointermove",t+950,300,300);assert.ok(m.res.stopped,"moves after it don't draw");m.ev("pointerup",t+1000,300,300);assert.ok(m.res.stopped);
+ const n=m.calls.length;m.down(t+2000,50,50);assert.ok(!m.res.stopped,"next stroke is normal");m.ev("pointerup",t+2050,50,50);
+ // almost flat: exactly horizontal
+ r=shapeEA();m=await mk(fd);({t}=holdStroke(m,{pts:Array.from({length:20},(_,i)=>[i*10,i*0.5]),moves:[[150,105],[200,108]],still:[[200,108]]}));runUntil(t+900);
+ made=m.calls.filter(c=>c[0]==="scene").at(-1)[1].elements.at(-1);assert.equal(made.pts[1][1],made.pts[0][1],"snapped flat")}
+// 70 no line: pen keeps moving, short stroke, other tool, Shape waiting, turned off; holdMs from settings
+{const mv=(m,n,x0=100)=>{let t=0;m.down(0,100,100);for(let i=1;i<=n;i++){t=i*300;m.ev("pointermove",t,x0+i*10,100)}return t};
+ m=await mk(fd);let t=mv(m,6);runUntil(t+100);assert.ok(!m.calls.some(c=>c[0]==="dispatch"),"moving: 10px every 300ms");
+ m=await mk(fd);m.down(0,100,100);m.ev("pointermove",40,112,100);runUntil(2000);assert.ok(!m.calls.some(c=>c[0]==="dispatch"),"12px stroke is too short");
+ m=await mk({type:"eraser",lastActiveTool:fd});m.down(0,100,100);m.ev("pointermove",40,200,100);runUntil(2000);assert.ok(!m.calls.some(c=>c[0]==="dispatch"),"eraser");
+ shapeEA();m=await mk(fd);pickShape(m);m.down(1000,100,100);m.ev("pointermove",1040,200,100);runUntil(3000);assert.ok(!m.calls.some(c=>c[0]==="dispatch"&&c[2]===200),"Shape waiting");
+ m=await mk(fd,{files:{"PLUGIN/settings.json":JSON.stringify({straightLine:{enabled:false}})}});m.down(0,100,100);m.ev("pointermove",40,200,100);runUntil(3000);assert.ok(!m.calls.some(c=>c[0]==="dispatch"));
+ m=await mk(fd,{files:{"PLUGIN/settings.json":JSON.stringify({straightLine:{holdMs:1200}})}});m.down(0,100,100);m.ev("pointermove",40,200,100);runUntil(1000);
+ assert.ok(!m.calls.some(c=>c[0]==="dispatch"));runUntil(1300);assert.ok(m.calls.some(c=>c[0]==="dispatch"),"after 1.2 s")}
+// 71 two finger tap: undo; not for one or three fingers, moving fingers (pinch), slow taps, pen mode off; touches are not blocked
+{const T=(m,id,type,t,x,y)=>{m.ev(type,t,x,y,{pointerType:"touch",pointerId:id});return m.res.stopped};
+ const tap2=async(opt={},f=(m)=>{T(m,2,"pointerdown",0,100,100);T(m,3,"pointerdown",40,200,100);T(m,2,"pointerup",150,100,100);T(m,3,"pointerup",180,200,100)})=>{const m=await mk(fd,opt);m.hist.undo=2;f(m);runUntil(1000);return m};
+ m=await tap2();assert.equal(m.hist.undo,1,"one undo");assert.deepEqual(m.calls.filter(c=>c[0]==="history").map(c=>c[1]),["undo"]);
+ m=await mk(fd);m.hist.undo=2;assert.equal(T(m,2,"pointerdown",0,100,100),false,"not blocked: Excalidraw still pans and zooms");
+ m=await tap2({},(m)=>{T(m,2,"pointerdown",0,100,100);T(m,2,"pointerup",100,100,100)});assert.equal(m.hist.undo,2,"one finger");
+ m=await tap2({},(m)=>{T(m,2,"pointerdown",0,100,100);T(m,3,"pointerdown",20,200,100);T(m,4,"pointerdown",40,300,100);[2,3,4].forEach((i)=>T(m,i,"pointerup",150,100*i-100,100))});assert.equal(m.hist.undo,2,"three fingers");
+ m=await tap2({},(m)=>{T(m,2,"pointerdown",0,100,100);T(m,3,"pointerdown",40,200,100);T(m,3,"pointermove",80,240,100);T(m,2,"pointerup",150,100,100);T(m,3,"pointerup",180,240,100)});assert.equal(m.hist.undo,2,"pinch");
+ m=await tap2({},(m)=>{T(m,2,"pointerdown",0,100,100);T(m,3,"pointerdown",40,200,100);T(m,2,"pointerup",350,100,100);T(m,3,"pointerup",380,200,100)});assert.equal(m.hist.undo,2,"too slow");
+ m=await tap2({},(m)=>{T(m,2,"pointerdown",0,100,100);T(m,3,"pointerdown",200,200,100);T(m,2,"pointerup",250,100,100);T(m,3,"pointerup",280,200,100)});assert.equal(m.hist.undo,2,"second finger too late");
+ m=await tap2({penMode:false});assert.equal(m.hist.undo,2,"pen mode off: fingers draw, no gesture");
+ m=await tap2({files:{"PLUGIN/settings.json":JSON.stringify({twoFingerTap:{enabled:false}})}});assert.equal(m.hist.undo,2,"turned off");
+ m=await tap2({},(m)=>{T(m,2,"pointerdown",0,100,100);T(m,3,"pointerdown",40,200,100);T(m,2,"pointercancel",150,100,100);T(m,3,"pointerup",180,200,100)});assert.equal(m.hist.undo,2,"cancelled");
+ m=await tap2();T(m,5,"pointerdown",2000,100,100);T(m,6,"pointerdown",2030,200,100);T(m,5,"pointerup",2100,100,100);T(m,6,"pointerup",2120,200,100);assert.equal(m.hist.undo,0,"again: second undo")}
+console.log("OK: scenarios 69-71 (hold to straighten, two finger tap) passed");
+
 // 13 double tap area follows the zoom, within 8..30 px
 const dt=async(z,dy)=>{const m=await mk(fd,{zoom:z});m.tap(0,100,100);m.tap(200,100,100+dy);runUntil(1000);return tools(m).length===1};
 assert.ok(await dt(1,15)&&!await dt(1,17),"zoom 1: 16px");
@@ -274,7 +317,7 @@ console.log("OK: scenario 13 (zoom) passed");
 
 // 14 settings.json: created with all defaults when missing
 m=await mk(fd);const written=JSON.parse(m.adapter.files["PLUGIN/settings.json"]);
-assert.deepEqual(Object.keys(written),["doubleTap","optionsMode","colorMenu","commandMenu","shapes","autoGrid","tapDots","functionPlot"]);assert.equal(written.doubleTap.distance,16);assert.equal(written.colorMenu.swatchSizePx,38);
+assert.deepEqual(Object.keys(written),["doubleTap","optionsMode","colorMenu","commandMenu","straightLine","twoFingerTap","shapes","autoGrid","tapDots","functionPlot"]);assert.equal(written.doubleTap.distance,16);assert.equal(written.colorMenu.swatchSizePx,38);
 // 15 partial / wrong-typed user file: user values kept, wrong types reset, missing keys added, unknown keys kept
 m=await mk(fd,{files:{"PLUGIN/settings.json":JSON.stringify({doubleTap:{distance:40,maxGapMs:"fast"},myNote:"hi"})}});
 const merged=JSON.parse(m.adapter.files["PLUGIN/settings.json"]);

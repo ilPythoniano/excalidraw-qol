@@ -6,6 +6,8 @@
 //    up = preset stroke colors, left = undo, right = redo (step by step, like scrubbing),
 //    down = menu of the plugin's other tools (function plot, shape...).
 //  - shape: after picking it, the next pen stroke becomes a clean circle, rectangle, triangle...
+//  - hold to straighten: keep the pen still at the end of a stroke and it becomes a straight line.
+//  - two finger tap: undo, like Ctrl+Z.
 //  - auto grid: turns on the grid of the "Set Grid" Excalidraw script in every drawing you open.
 // Keyboard:
 //  - "Insert function plot" command: small cartesian plot of f(x) from x0 to x1.
@@ -44,6 +46,18 @@ const DEFAULT_SETTINGS = {
   },
   commandMenu: {
     enabled: true,           // swipe down in options mode opens the tools menu
+  },
+  straightLine: {
+    enabled: true,           // keep the pen still at the end of a stroke: it becomes a straight line
+    holdMs: 700,             // how long to keep the pen still
+    stillPx: 5,              // the pen counts as still while it moves less than this (px)
+    minLengthPx: 20,         // only strokes longer than this (px) are straightened
+  },
+  twoFingerTap: {
+    enabled: true,           // tap with two fingers at once: undo (pen mode only)
+    maxDurationMs: 300,      // from the first finger down to the last finger up
+    maxGapMs: 150,           // max time between the two fingers touching
+    maxMovementPx: 12,       // max movement of each finger
   },
   shapes: {
     roughness: 0,            // look of the shapes: 0 clean, 1 hand-drawn, 2 very hand-drawn
@@ -249,6 +263,14 @@ function snapAngle(a, tolDeg, period = Math.PI / 2) {
   return Math.abs(r) < (tolDeg * Math.PI) / 180 ? 0 : r;
 }
 
+// Straight line from a to b; almost horizontal or vertical lines become exactly so.
+function straightLine(a, b) {
+  const L = dist(a, b);
+  let ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
+  ang = Math.round(ang / (Math.PI / 2)) * (Math.PI / 2) + snapAngle(ang, 6);
+  return { type: "line", name: "line", points: [a, [a[0] + L * Math.cos(ang), a[1] + L * Math.sin(ang)]] };
+}
+
 // Guess the shape drawn with one stroke. points: [[x,y]...] in drawing units.
 // Returns null (not a shape) or { type: "line" | "polyline" | "ellipse" | "rectangle" | "diamond" | "polygon", ... }.
 function recognizeShape(points, minSize = 8) {
@@ -273,12 +295,7 @@ function recognizeShape(points, minSize = 8) {
 
   if (!closed) {
     // open stroke: a straight line, or a few straight segments
-    if (dist(first, last) / len > 0.9) {
-      let a = Math.atan2(last[1] - first[1], last[0] - first[0]);
-      const L = dist(first, last);
-      a = Math.round(a / (Math.PI / 2)) * (Math.PI / 2) + snapAngle(a, 6);
-      return { type: "line", name: "line", points: [first, [first[0] + L * Math.cos(a), first[1] + L * Math.sin(a)]] };
-    }
+    if (dist(first, last) / len > 0.9) return straightLine(first, last);
     const v = simplify(P, 0.06 * diag);
     return v.length <= 6 ? { type: "polyline", name: "lines", points: v } : null;
   }
@@ -1186,6 +1203,9 @@ class ExcalidrawQoL extends Plugin {
     this.lpAt = 0;
     this.menu = null;
     this.opts = null;        // options mode, while the pen is held after a long press
+    this.swallow = null;     // pointer whose events are kept from the drawing until it lifts
+    this.holdTimer = null;
+    this.tt = null;          // two finger tap in progress
     this.gridChecked = new WeakMap(); // view -> path of the drawing already checked by auto grid
     await this.loadSettings();
 
@@ -1278,6 +1298,7 @@ class ExcalidrawQoL extends Plugin {
 
   reset() {
     this.clearLongPress();
+    this.clearHold();
     this.down = null;
     this.lastTap = null;
   }
@@ -1285,6 +1306,11 @@ class ExcalidrawQoL extends Plugin {
   clearLongPress() {
     if (this.lpTimer) window.clearTimeout(this.lpTimer);
     this.lpTimer = null;
+  }
+
+  clearHold() {
+    if (this.holdTimer) window.clearTimeout(this.holdTimer);
+    this.holdTimer = null;
   }
 
   findView(target) {
@@ -1306,6 +1332,7 @@ class ExcalidrawQoL extends Plugin {
 
   onDown(e) {
     if (this.opts) return block(e); // options mode: nothing reaches the drawing
+    if (this.swallow !== null && this.swallow !== undefined) return block(e);
     if (this.menu) {
       if (this.menu.contains(e.target)) return;
       // tap outside the menu: close it without drawing
@@ -1315,6 +1342,7 @@ class ExcalidrawQoL extends Plugin {
       this.reset();
       return;
     }
+    if (e.pointerType === "touch") return this.touchDown(e);
     if (e.pointerType !== "pen") return;
     const t = e.target;
     const view = e.button === 0 && t && t.tagName === "CANVAS" ? this.findView(t) : null;
@@ -1339,10 +1367,13 @@ class ExcalidrawQoL extends Plugin {
       if (e.pointerId === this.opts.id) this.swipe(e);
       return block(e);
     }
+    if (this.swallow === e.pointerId) return block(e); // the straightened stroke is over
+    if (e.pointerType === "touch") return this.touchMove(e);
     const d = this.down;
     if (!d || e.pointerId !== d.id) return;
     d.dist = Math.max(d.dist, Math.hypot(e.clientX - d.x, e.clientY - d.y));
     if (d.dist > this.settings.optionsMode.maxMovementPx) this.clearLongPress();
+    this.trackHold(d, e);
   }
 
   onUp(e) {
@@ -1350,9 +1381,16 @@ class ExcalidrawQoL extends Plugin {
       if (e.pointerId === this.opts.id) this.releaseOptions(e);
       return block(e);
     }
+    if (this.swallow === e.pointerId) {
+      this.swallow = null;
+      this.lastTap = null;
+      return block(e);
+    }
+    if (e.pointerType === "touch") return this.touchUp(e);
     const d = this.down;
     if (!d || e.pointerId !== d.id) return;
     this.clearLongPress();
+    this.clearHold();
     this.down = null;
     const sh = this.shape;
     if (sh && sh.view === d.view && d.dist > this.settings.doubleTap.maxTapMovementPx && this.toolIs(d.view, "freedraw")) {
@@ -1393,6 +1431,8 @@ class ExcalidrawQoL extends Plugin {
   }
 
   onCancel(e) {
+    if (this.swallow === e.pointerId) this.swallow = null;
+    if (e.pointerType === "touch") return this.touchUp(e, true);
     if (this.opts && e.pointerId === this.opts.id) this.endOptions();
     this.reset();
   }
@@ -1409,6 +1449,88 @@ class ExcalidrawQoL extends Plugin {
     if (!this.settings.doubleTap.enabled) return false;
     const ex = this.app.plugins.plugins[EXCALIDRAW_ID];
     return !(ex && ex.settings && ex.settings.penModeDoubleTapEraser === false);
+  }
+
+  // ---------- hold at the end of a stroke: straight line ----------
+
+  // While the pen moves the timer restarts; when it stays still for holdMs, the stroke is straightened.
+  trackHold(d, e) {
+    const s = this.settings.straightLine;
+    if (!s.enabled || (this.shape && this.shape.view === d.view)) return;
+    d.lastX = e.clientX;
+    d.lastY = e.clientY;
+    if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < s.minLengthPx) return;
+    if (d.still && Math.hypot(e.clientX - d.still.x, e.clientY - d.still.y) < s.stillPx) return;
+    d.still = { x: e.clientX, y: e.clientY };
+    this.clearHold();
+    this.holdTimer = window.setTimeout(() => this.onHold(), s.holdMs);
+  }
+
+  onHold() {
+    this.holdTimer = null;
+    const d = this.down;
+    if (!d) return;
+    const api = d.view.excalidrawAPI;
+    const st = api && this.usableState(api);
+    const stroke = st && (st.newElement || st.draggingElement);
+    if (!stroke || stroke.type !== "freedraw" || st.activeTool.type !== "freedraw") return;
+    this.down = null;
+    this.clearLongPress();
+    this.lastTap = null;
+    // end Excalidraw's stroke now (this.down is cleared, so our own onUp ignores this event)
+    if (typeof PointerEvent === "function" && d.target && d.target.dispatchEvent) {
+      d.target.dispatchEvent(new PointerEvent("pointerup", {
+        bubbles: true, cancelable: true, composed: true, pointerId: d.id, pointerType: "pen",
+        isPrimary: true, clientX: d.lastX, clientY: d.lastY, button: 0, buttons: 0, pressure: 0,
+      }));
+    }
+    // after that, the rest of this pen contact is kept from the drawing
+    this.swallow = d.id;
+    window.setTimeout(() => {
+      const el = api.getSceneElementsIncludingDeleted().find((x) => x.id === stroke.id && !x.isDeleted);
+      if (!el || !el.points || el.points.length < 2) return;
+      const pts = el.points.map(([x, y]) => [el.x + x, el.y + y]);
+      this.replaceStroke(d.view, el, straightLine(pts[0], pts[pts.length - 1]));
+    }, 50);
+  }
+
+  // ---------- two finger tap: undo ----------
+
+  touchDown(e) {
+    const s = this.settings.twoFingerTap;
+    if (!s.enabled) return;
+    const t = e.target;
+    const view = t && t.tagName === "CANVAS" ? this.findView(t) : null;
+    let tt = this.tt;
+    if (!tt || !tt.fingers.size) {
+      // first finger
+      tt = this.tt = { view, start: e.timeStamp, fingers: new Map(), count: 0, ok: !!view };
+    } else if (tt.count >= 2 || e.timeStamp - tt.start > s.maxGapMs || view !== tt.view) {
+      tt.ok = false; // a third finger, or too late: a pinch or a pan, not a tap
+    }
+    tt.count++;
+    tt.fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  }
+
+  touchMove(e) {
+    const tt = this.tt;
+    const f = tt && tt.fingers.get(e.pointerId);
+    if (f && Math.hypot(e.clientX - f.x, e.clientY - f.y) > this.settings.twoFingerTap.maxMovementPx) tt.ok = false;
+  }
+
+  touchUp(e, cancelled = false) {
+    const tt = this.tt;
+    if (!tt || !tt.fingers.has(e.pointerId)) return;
+    this.touchMove(e);
+    tt.fingers.delete(e.pointerId);
+    if (cancelled || e.timeStamp - tt.start > this.settings.twoFingerTap.maxDurationMs) tt.ok = false;
+    if (tt.fingers.size) return;
+    this.tt = null;
+    if (!tt.ok || tt.count !== 2) return;
+    const api = tt.view.excalidrawAPI;
+    const st = api && api.getAppState();
+    if (!st || !st.penMode || st.editingTextElement) return;
+    this.history({ api, view: tt.view }, "undo");
   }
 
   // ---------- double tap ----------
@@ -1737,6 +1859,13 @@ class ExcalidrawQoL extends Plugin {
       new Notice("Excalidraw QoL: no shape recognized, the stroke is kept.");
       return;
     }
+    this.replaceStroke(view, stroke, shape);
+  }
+
+  // Replace a hand-drawn stroke with a clean shape, in one undo step (undo brings the stroke back).
+  replaceStroke(view, stroke, shape) {
+    const api = view.excalidrawAPI;
+    const els = api.getSceneElementsIncludingDeleted();
     const ea = this.eaFor(view);
     Object.assign(ea.style, {
       strokeColor: stroke.strokeColor, strokeWidth: stroke.strokeWidth * this.settings.shapes.widthScale, opacity: stroke.opacity ?? 100,
