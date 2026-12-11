@@ -1,0 +1,291 @@
+// Logic tests with fake Obsidian and Excalidraw: run with  node test/test.js
+const Module=require("module");const _load=Module._load;
+const notices=[];class Notice{constructor(m){notices.push(m)}}
+class Plugin{constructor(app,manifest){this.app=app;this.manifest=manifest;this.h={};this.cmds={}}registerDomEvent(w,t,f){this.h[t]=f}registerEvent(){}addCommand(c){this.cmds[c.id]=c}}
+// minimal fake of Obsidian's DOM helpers, enough to drive the dialog
+function fakeEl(tag="div"){const e={tag,children:[],classes:new Set(),listeners:{},text:"",value:"",selectionStart:0,selectionEnd:0,attr:{},
+  _add(c){c.parent=e;e.children.push(c);return c},
+  createDiv(o={}){const c=fakeEl("div");(o.cls||"").split(" ").filter(Boolean).forEach(k=>c.classes.add(k));if(o.text)c.text=o.text;return e._add(c)},
+  createEl(tag,o={}){const c=e.createDiv(o);c.tag=tag;c.attr=o.attr||{};return c},
+  createSpan(o={}){const c=e.createDiv(o);c.tag="span";return c},
+  setText(x){e.text=x},addClass(k){e.classes.add(k)},hasClass(k){return e.classes.has(k)},toggleClass(k,on){on?e.classes.add(k):e.classes.delete(k)},
+  empty(){e.children=[]},appendChild(c){return e._add(c)},addEventListener(t,f){(e.listeners[t]=e.listeners[t]||[]).push(f)},
+  fire(t,ev={}){const evt=Object.assign({target:e,key:"",preventDefault(){evt.defaultPrevented=true},stopPropagation(){evt.stopped=true}},ev);let n=e;while(n){(n.listeners[t]||[]).forEach(f=>f(evt));if(evt.stopped)break;n=n.parent}return evt},
+  focus(){fakeEl.focused=e},select(){},setSelectionRange(a,b){e.selectionStart=a;e.selectionEnd=b},
+  find(k){if(e.classes.has(k))return e;for(const c of e.children){const r=c.find(k);if(r)return r}return null},
+  all(k,out=[]){if(e.classes.has(k))out.push(e);e.children.forEach(c=>c.all(k,out));return out}};return e}
+const rendered=[];
+class Modal{constructor(app){this.app=app;this.contentEl=fakeEl();this.titleEl=fakeEl()}open(){this.onOpen()}close(){this.closed=true;this.onClose()}}class ItemView{}
+const obsidianStub={Plugin,Notice,Modal,ItemView,setIcon(el,name){el.icon=name},loadMathJax:async()=>{},renderMath:(src,display)=>{rendered.push(src);const e=fakeEl("mjx");e.text=src;return e},finishRenderMath:async()=>{}};
+Module._load=function(r,...a){return r==="obsidian"?obsidianStub:_load.call(this,r,...a)};
+const assert=require("assert");
+let timers=[],now=0,tid=0;
+const runUntil=(t)=>{for(;;){timers.sort((a,b)=>a.at-b.at);const x=timers[0];if(!x||x.at>t)break;timers.shift();now=x.at;x.f()}now=t};
+global.window={setTimeout:(f,ms)=>{const id=++tid;timers.push({id,f,at:now+ms});return id},clearTimeout:(id)=>{timers=timers.filter(x=>x.id!==id)},innerWidth:1000,innerHeight:800};
+function el(){const e={children:[],classes:[],style:{},listeners:{},removed:false,
+  createDiv(o){const c=el();c.classes.push(o.cls);c.parent=e;e.children.push(c);return c},
+  createEl(tag,o){const c=el();c.tag=tag;c.classes.push(o.cls);c.attr=o.attr;c.parent=e;e.children.push(c);return c},
+  addClass(k){e.classes.push(k)},addEventListener(t,f){e.listeners[t]=f},remove(){e.removed=true},
+  contains(t){return t===e||e.children.some(c=>c.contains(t))},getBoundingClientRect:()=>({width:250,height:60})};return e}
+global.document={body:el()};
+const P=require("../main.js");
+async function mk(tool,{penMode=true,setting=true,palette,zoom=1,files={}}={}){
+  timers=[];now=0;
+  const calls=[];let els=[{id:"a",type:"freedraw",width:200,height:50,isDeleted:false,version:1}];
+  let state={penMode,activeTool:tool,zoom:{value:zoom},currentItemStrokeColor:"#1e1e1e",colorPalette:palette};
+  const api={getSceneElementsIncludingDeleted:()=>els,getAppState:()=>state,
+    setActiveTool:(t)=>{calls.push(["tool",t]);state={...state,activeTool:t}},updateScene:(s)=>{calls.push(["scene",s]);if(s.elements)els=s.elements;if(s.appState)state={...state,...s.appState}}};
+  const canvas={tagName:"CANVAS"};const view={excalidrawAPI:api,containerEl:{contains:(t)=>t===canvas}};
+  const adapter={files:{...files},async exists(f){return f in this.files},async read(f){return this.files[f]},async write(f,d){this.files[f]=d}};
+  const app={vault:{adapter},workspace:{getLeavesOfType:()=>[{view}],on(){}},plugins:{plugins:{"obsidian-excalidraw-plugin":{settings:{penModeDoubleTapEraser:setting}}}}};
+  const p=new P(app,{dir:"PLUGIN"});await p.onload();
+  const ev=(type,t,x,y,extra={})=>{runUntil(t);let prevented=false;p.h[type](Object.assign({pointerType:"pen",pointerId:1,button:0,target:canvas,timeStamp:t,clientX:x,clientY:y,preventDefault(){prevented=true},stopPropagation(){}},extra));return prevented};
+  const down=(t,x,y,extra)=>{const r=ev("pointerdown",t,x,y,extra);if(!r&&state.activeTool.type==="freedraw"&&(!extra||extra.pointerType!=="touch"))els=[...els,{id:"d"+t,type:"freedraw",width:0,height:0,isDeleted:false,version:1}];return r};
+  const tap=(t,x,y,{dur=80,extra}={})=>{down(t,x,y,extra);ev("pointerup",t+dur,x,y,extra)};
+  return {p,calls,tap,down,ev,els:()=>els,state:()=>state,canvas,adapter};
+}
+(async()=>{
+const tools=(m)=>m.calls.filter(c=>c[0]==="tool");
+let fd={type:"freedraw",lastActiveTool:null},m;
+// 1 double tap -> eraser, dots removed
+m=await mk(fd);m.tap(0,100,100);m.tap(200,103,101);runUntil(1000);
+assert.equal(tools(m).length,1);assert.equal(tools(m)[0][1].type,"eraser");assert.equal(tools(m)[0][1].lastActiveTool,fd);
+assert.deepEqual(m.els().map(e=>[e.id,e.isDeleted]),[["a",false],["d0",true],["d200",true]]);
+// 2 threshold: 15px yes, 20px no
+m=await mk(fd);m.tap(0,100,100);m.tap(200,100,115);runUntil(1000);assert.equal(tools(m).length,1);
+m=await mk(fd);m.tap(0,100,100);m.tap(200,100,120);runUntil(1000);assert.equal(m.calls.length,0);
+// 3 from the eraser back to the pen
+m=await mk({type:"eraser",lastActiveTool:fd});m.tap(0,100,100);m.tap(200,100,100);runUntil(1000);assert.equal(tools(m)[0][1].type,"freedraw");
+// 4 too slow / stroke / finger -> nothing
+m=await mk(fd);m.tap(0,100,100);m.tap(500,100,100);runUntil(2000);assert.equal(m.calls.length,0);
+m=await mk(fd);m.down(0,100,100);m.ev("pointermove",20,130,100);m.ev("pointerup",60,130,100);m.tap(150,130,100);runUntil(1000);assert.equal(m.calls.length,0);
+m=await mk(fd);m.tap(0,100,100,{extra:{pointerType:"touch"}});m.tap(200,100,100,{extra:{pointerType:"touch"}});runUntil(2000);assert.equal(m.calls.length,0);
+// 5 long press -> menu, dot removed, color picked, menu closed
+m=await mk(fd);m.down(0,300,300);runUntil(600);
+assert.ok(m.p.menu,"menu open");const sw=m.p.menu.children;assert.equal(sw.length,5);assert.equal(sw[0].style.backgroundColor,"#1e1e1e");assert.ok(sw[0].classes.includes("is-active"));
+m.ev("pointerup",700,300,300);runUntil(1000);assert.deepEqual(m.els().map(e=>[e.id,e.isDeleted]),[["a",false],["d0",true]]);
+assert.ok(m.p.menu,"menu still open after lifting the pen");
+sw[1].listeners.click({preventDefault(){}});assert.equal(m.state().currentItemStrokeColor,"#e03131");assert.equal(m.p.menu,null);assert.ok(sw[0].parent.removed);
+// 6 tap outside the menu closes it without drawing
+m=await mk(fd);m.down(0,300,300);runUntil(600);m.ev("pointerup",700,300,300);runUntil(1000);const n=m.els().length;
+assert.equal(m.down(1200,50,50),true);assert.equal(m.p.menu,null);assert.equal(m.els().length,n);
+// 7 contextmenu blocked right after a long press
+m=await mk(fd);m.down(0,300,300);let pd=false;runUntil(600);m.p.h.contextmenu({preventDefault(){pd=true},stopPropagation(){}});assert.ok(pd);
+// 8 press with movement does not open the menu; custom palette is used; picking a color from the eraser goes back to the pen
+m=await mk(fd);m.down(0,300,300);m.ev("pointermove",100,320,300);runUntil(800);assert.equal(m.p.menu,null);
+m=await mk({type:"eraser",lastActiveTool:fd},{palette:{topPicks:{elementStroke:["#000","#f0f"]}}});m.down(0,300,300);runUntil(600);
+assert.equal(m.p.menu.children.length,2);m.p.menu.children[1].listeners.click({preventDefault(){}});assert.equal(m.state().currentItemStrokeColor,"#f0f");assert.equal(m.state().activeTool.type,"freedraw");
+// 9 selection tool / penMode off: no menu
+for(const [t,o] of [[{type:"selection"},{}],[fd,{penMode:false}]]){m=await mk(t,o);m.down(0,300,300);runUntil(800);assert.equal(m.p.menu,null)}
+// 10 a quick tap after a long press is not a double tap
+m=await mk(fd);m.down(0,300,300);runUntil(600);m.ev("pointerup",650,300,300);m.p.closeMenu();m.tap(700,300,300);runUntil(1500);assert.equal(tools(m).length,0);
+console.log("OK: scenarios 1-10 passed");
+// 11 circles on an upper half circle centered on the pen
+m=await mk(fd);m.down(0,500,400);runUntil(600);
+const mn=m.p.menu;assert.equal(mn.style.left,"500px");assert.equal(mn.style.top,"400px");
+const pts=mn.children.map(c=>[parseFloat(c.style.left),parseFloat(c.style.top)]);
+for(const [x,y] of pts){assert.ok(Math.abs(Math.hypot(x,y)-75)<0.01,"on the circle");assert.ok(y<0,"above the pen")}
+assert.ok(pts[0][0]<0&&pts[4][0]>0&&Math.abs(pts[2][0])<1e-9,"left to right, middle one on top");
+// 12 near the top edge: arc below
+m=await mk(fd);m.down(0,500,30);runUntil(600);assert.ok(m.p.menu.children.every(c=>parseFloat(c.style.top)>0));
+console.log("OK: scenarios 11-12 (arc) passed");
+
+// 13 double tap area follows the zoom, within 8..30 px
+const dt=async(z,dy)=>{const m=await mk(fd,{zoom:z});m.tap(0,100,100);m.tap(200,100,100+dy);runUntil(1000);return tools(m).length===1};
+assert.ok(await dt(1,15)&&!await dt(1,17),"zoom 1: 16px");
+assert.ok(await dt(1.5,23)&&!await dt(1.5,25),"zoom 1.5: 24px");
+assert.ok(await dt(4,29)&&!await dt(4,32),"zoom 4: max 30px");
+assert.ok(await dt(0.75,11)&&!await dt(0.75,13),"zoom 0.75: 12px");
+assert.ok(await dt(0.2,7)&&!await dt(0.2,10),"zoom 0.2: min 8px");
+console.log("OK: scenario 13 (zoom) passed");
+
+// 14 settings.json: created with all defaults when missing
+m=await mk(fd);const written=JSON.parse(m.adapter.files["PLUGIN/settings.json"]);
+assert.deepEqual(Object.keys(written),["doubleTap","colorMenu","tapDots","functionPlot"]);assert.equal(written.doubleTap.distance,16);assert.equal(written.colorMenu.swatchSizePx,38);
+// 15 partial / wrong-typed user file: user values kept, wrong types reset, missing keys added, unknown keys kept
+m=await mk(fd,{files:{"PLUGIN/settings.json":JSON.stringify({doubleTap:{distance:40,maxGapMs:"fast"},myNote:"hi"})}});
+const merged=JSON.parse(m.adapter.files["PLUGIN/settings.json"]);
+assert.equal(merged.doubleTap.distance,40);assert.equal(merged.doubleTap.maxGapMs,300);assert.equal(merged.colorMenu.longPressMs,500);assert.equal(merged.myNote,"hi");
+m.tap(0,100,100);m.tap(200,100,129);runUntil(1000);assert.equal(tools(m).length,1,"distance 40 at zoom 1 -> capped at 30px, 29px works");
+// 16 complete file is not rewritten
+const full=JSON.stringify(written,null,2)+"\n";const weird=full.replace("{","{ ");m=await mk(fd,{files:{"PLUGIN/settings.json":weird}});assert.equal(m.adapter.files["PLUGIN/settings.json"],weird);
+// 17 invalid JSON: defaults used, file untouched, notice shown
+m=await mk(fd,{files:{"PLUGIN/settings.json":"{ oops"}});assert.equal(m.adapter.files["PLUGIN/settings.json"],"{ oops");assert.equal(m.p.settings.doubleTap.distance,16);assert.ok(notices.some(n=>n.includes("not valid JSON")));
+m.tap(0,100,100);m.tap(200,100,100);runUntil(1000);assert.equal(tools(m).length,1);
+// 17b settings.json can't be written: the plugin still starts, with the defaults
+{const n0=notices.length;const ro=await mk(fd,{});ro.adapter.write=async()=>{throw new Error("EACCES: read-only")};delete ro.adapter.files["PLUGIN/settings.json"];
+ await ro.p.loadSettings();assert.equal(ro.p.settings.doubleTap.distance,16);assert.ok(notices.slice(n0).some(n=>n.includes("could not save")&&n.includes("EACCES")));
+ ro.tap(0,100,100);ro.tap(200,100,100);runUntil(1000);assert.equal(tools(ro).length,1,"gestures work")}
+// 18 feature switches
+m=await mk(fd,{files:{"PLUGIN/settings.json":JSON.stringify({doubleTap:{enabled:false}})}});m.tap(0,100,100);m.tap(200,100,100);runUntil(1000);assert.equal(m.calls.length,0);
+m=await mk(fd,{files:{"PLUGIN/settings.json":JSON.stringify({colorMenu:{enabled:false}})}});m.down(0,300,300);runUntil(800);assert.equal(m.p.menu,null);
+m=await mk(fd,{files:{"PLUGIN/settings.json":JSON.stringify({tapDots:{remove:false}})}});m.tap(0,100,100);m.tap(200,100,100);runUntil(1000);assert.equal(tools(m).length,1);assert.ok(m.els().every(e=>!e.isDeleted));
+// 19 long press time and swatch size from settings
+m=await mk(fd,{files:{"PLUGIN/settings.json":JSON.stringify({colorMenu:{longPressMs:900,swatchSizePx:50}})}});m.down(0,300,300);runUntil(600);assert.equal(m.p.menu,null);runUntil(950);
+assert.ok(m.p.menu);assert.equal(m.p.menu.children[0].style.width,"50px");assert.equal(m.p.menu.children[0].style.margin,"-25px 0 0 -25px");
+// 20 reload command picks up edits
+m=await mk(fd);m.adapter.files["PLUGIN/settings.json"]=JSON.stringify({doubleTap:{enabled:false}});await m.p.cmds["reload-settings"].callback();assert.equal(m.p.settings.doubleTap.enabled,false);
+console.log("OK: scenarios 14-20 (settings.json) passed");
+
+// ---------- function plot ----------
+const {compileExpression:C,parseRange:R,buildPlot:B,formatNumber:F}=P.math;
+const near=(a,b,msg)=>assert.ok(Math.abs(a-b)<1e-9,`${msg}: ${a} != ${b}`);
+const ev1=(src,x=0)=>C(src)(x);
+// 21 parser: precedence, implicit product, constants, functions
+near(ev1("1+2*3"),7,"precedence");near(ev1("-x^2",3),-9,"-x^2");near(ev1("2^-1"),0.5,"2^-1");near(ev1("2^3^2"),512,"right assoc");
+near(ev1("1/2x",4),2,"1/2x=(1/2)x");near(ev1("2x",3),6,"2x");near(ev1("2sin(x)",Math.PI/2),2,"2sin");near(ev1("(x+1)(x-1)",3),8,"(x+1)(x-1)");
+near(ev1("2pi"),2*Math.PI,"2pi");near(ev1("e^x",1),Math.E,"e^x");near(ev1("ln(e)"),1,"ln");near(ev1("log(e)"),1,"log natural");near(ev1("log10(100)"),2,"log10");
+near(ev1("x**2",5),25,"**");near(ev1("max(1, x, 3)",7),7,"max");near(ev1("sqrt(16)+abs(-2)"),6,"sqrt abs");near(ev1("3·x×2−1",1),5,"unicode ops");near(ev1("[x+1]*2",1),4,"brackets");
+near(ev1("Sin(PI/2)"),1,"case insensitive");near(ev1("1.5e2"),150,"scientific");near(ev1(".5"),0.5,".5");
+// 22 parser errors are readable
+const err=(fn,re)=>{assert.throws(fn,(e)=>{assert.match(e.message,re);return true})};
+err(()=>C("sinx"),/Write sin\(x\) instead of sinx/);err(()=>C("0,5x"),/dot for decimals/);err(()=>C("sin(x"),/Missing "\)"/);
+err(()=>C("y+1"),/Unknown name "y"/);err(()=>C(""),/Write a function/);err(()=>C("2+"),/ends too early/);err(()=>C("sin x"),/parentheses/);
+err(()=>C("x)"),/Unexpected "\)"/);err(()=>C("2 $ 3"),/Unexpected "\$"/);err(()=>C("sin(1,2)"),/one value/);
+// 23 range formats
+for(const src of ["x = (0, 2pi)","(0, 2pi)","[0; 2pi]","0, 2pi","x=(0,2*pi)","x in [0, 2pi]"]){const r=R(src);near(r.x0,0,src);near(r.x1,2*Math.PI,src)}
+assert.deepEqual(R("(-pi/2, pi/2)").labels,["-pi/2","pi/2"]);
+const sw2=R("(3, -1)");assert.deepEqual([sw2.x0,sw2.x1,...sw2.labels],[-1,3,"-1","3"]);
+near(R("(min(1,2), 5)").x0,1,"comma inside function");
+err(()=>R("(0, x)"),/x can't be used/);err(()=>R("(0,5, 3)"),/dot for decimals/);err(()=>R("(1, 1)"),/different/);err(()=>R("5"),/\(x0, x1\)/);err(()=>R("(ln(0), 1)"),/not a number/);
+// 24 layout: x^2 on (-2,2): axes at zero, curve spans the box, single segment
+let pl=B(C("x^2"),-2,2,{width:200,height:100,samples:401});
+assert.equal(pl.segments.length,1);assert.ok(pl.xAxisAtZero&&pl.yAxisAtZero);near(pl.yAxisX,100,"y axis at x=0");near(pl.ylo,0,"ylo");near(pl.yhi,4,"yhi");
+const xsOf=pl.segments[0].map(p=>p[0]);near(Math.min(...xsOf),0,"left");near(Math.max(...xsOf),200,"right");
+assert.ok(pl.segments[0].every(([x,y])=>y>=0&&y<=100),"inside the box");
+// 25 tan: clipped and split at asymptotes; 1/x split at 0
+pl=B(C("tan(x)"),-3,3,{width:200,height:100,samples:600});assert.ok(pl.segments.length>=3,"tan has 3 branches: "+pl.segments.length);assert.ok(pl.yhi<1000,"asymptotes clipped");
+pl=B(C("1/x"),-1,1,{width:200,height:100,samples:400});assert.equal(pl.segments.length,2);
+// 26 sqrt mostly undefined, nowhere defined, constant, offset range
+pl=B(C("sqrt(x)"),-5,1,{width:200,height:100,samples:400});assert.equal(pl.segments.length,1);assert.ok(pl.segments[0][0][0]>160,"starts near x=0");
+err(()=>B(C("sqrt(x)"),-5,-1,{width:200,height:100,samples:100}),/not defined anywhere/);
+pl=B(C("3"),0,1,{width:200,height:100,samples:50});near(pl.ylo,0,"constant: range reaches 0");near(pl.yhi,3,"constant: its value is the top label");assert.ok(pl.xAxisAtZero);
+pl=B(C("int(1, 1, 100)"),1,100,{width:200,height:100,samples:50});near(pl.yhi,99,"int(1,1,100) = 99 labelled");near(pl.xAxisY,pl.sy(0),"x axis at y=0");
+pl=B(C("-2"),0,1,{width:200,height:100,samples:50});near(pl.ylo,-2,"negative constant");near(pl.yhi,0,"negative constant");
+pl=B(C("0"),0,1,{width:200,height:100,samples:50});near(pl.ylo,-1,"zero constant");near(pl.yhi,1,"zero constant");
+pl=B(C("x^2+10"),0,1,{width:200,height:100,samples:50});assert.equal(pl.xAxisAtZero,false);near(pl.xAxisY,100,"x axis at bottom");assert.equal(pl.yAxisX,0);
+assert.equal(F(10),"10");assert.equal(F(3.14159),"3.14");assert.equal(F(-1e-15),"0");assert.equal(F(123456),"1.2e+5");
+// 27 insertPlot drives ExcalidrawAutomate: grouped, on top, centered on pointer (or screen when pointer is off screen)
+const mkEA=(pointer)=>{const r={lines:[],arrows:[],texts:[],groups:[],added:null,style:{}};let id=0;
+  const ea={style:r.style,reset(){},setView(v){r.view=v},getViewLastPointerPosition:()=>pointer,measureText:(t)=>({width:t.length*8,height:16}),
+    addLine(pts){r.lines.push(pts);return "l"+id++},addArrow(pts,o){r.arrows.push([pts,o]);return "a"+id++},addText(x,y,t,o){r.texts.push([x,y,t,o]);return "t"+id++},
+    addToGroup(ids){r.groups.push(ids)},async addElementsToView(...a){r.added=a;return true}};
+  global.window.ExcalidrawAutomate={getAPI:(v)=>{r.apiView=v;return ea}};return r};
+m=await mk(fd);const view=m.p.findView(m.canvas);
+Object.assign(m.state(),{scrollX:0,scrollY:0,width:1000,height:800,currentItemStrokeColor:"#e03131",currentItemFontFamily:5,currentItemStrokeWidth:2});
+let r=mkEA({x:400,y:300});await m.p.insertPlot(view,"sin(x)","(0, 2pi)");
+assert.equal(r.apiView,view);assert.equal(r.view,view);assert.deepEqual(r.added,[false,true,true]);
+assert.equal(r.arrows.length,0,"no Excalidraw arrowheads");const curveLines=()=>r.lines.filter(l=>l.length>3);assert.equal(curveLines().length,1);
+assert.equal(r.lines.length,4+1+4,"2 axes + 2 tips + curve + 4 ticks");
+assert.equal(r.groups.length,1);assert.equal(r.groups[0].length,r.lines.length+r.arrows.length+r.texts.length,"everything grouped");
+assert.equal(r.style.strokeColor,"#e03131");assert.equal(r.style.roughness,0);assert.equal(r.style.fontFamily,5);
+const allX=curveLines()[0].map(p=>p[0]);near(Math.min(...allX),400-120,"curve left = pointer - width/2");near(Math.max(...allX),400+120,"curve right");
+assert.ok(r.texts.some(t=>t[2]==="y = sin(x)")&&r.texts.some(t=>t[2]==="2pi")&&r.texts.some(t=>t[2]==="0"),"labels");
+r=mkEA({x:5000,y:5000});await m.p.insertPlot(view,"x^2","(0,1)");near(Math.min(...curveLines()[0].map(p=>p[0])),500-120,"off-screen pointer -> screen center");
+m.state().zoom={value:2};r=mkEA({x:400,y:300});const ws=[];{const e0=global.window.ExcalidrawAutomate.getAPI();const al=e0.addLine;e0.addLine=(pts)=>{ws.push([pts.length,e0.style.strokeWidth]);return al(pts)}}
+await m.p.insertPlot(view,"x^2","(0,1)");near(Math.max(...curveLines()[0].map(p=>p[0]))-Math.min(...curveLines()[0].map(p=>p[0])),120,"size divided by zoom");
+assert.ok(ws.some(([n,w])=>n>3&&w===1.25),"curve width 2.5px / zoom 2");assert.ok(ws.some(([n,w])=>n===2&&w===0.75),"axis width 1.5px / zoom 2");
+const tips=r.lines.filter(l=>l.length===3);assert.equal(tips.length,2);near(Math.hypot(tips[0][0][0]-tips[0][1][0],tips[0][0][1]-tips[0][1][1]),Math.hypot(4,2.4),"tip size 8px / zoom");
+assert.ok(r.texts.filter(t=>t[3]).every(t=>["left","center","right"].includes(t[3].textAlign)),"labels anchored with textAlign");
+assert.ok(!r.texts.some(t=>t[2]==="0"&&t[3].textAlign==="right"),"no redundant y=0 label when the x axis is at 0");
+// labels off; bad input never touches the drawing
+m=await mk(fd,{files:{"PLUGIN/settings.json":JSON.stringify({functionPlot:{labels:false}})}});Object.assign(m.state(),{scrollX:0,scrollY:0,width:1000,height:800});
+r=mkEA({x:400,y:300});await m.p.insertPlot(m.p.findView(m.canvas),"x","(0,1)");assert.equal(r.texts.length,0);assert.equal(r.lines.length,5,"2 axes + 2 tips + curve");
+r=mkEA({x:400,y:300});await assert.rejects(m.p.insertPlot(m.p.findView(m.canvas),"sinx","(0,1)"),/sin\(x\)/);assert.equal(r.added,null);
+console.log("OK: scenarios 21-27 (function plot) passed");
+
+// ---------- advanced functions ----------
+const {parseFunctions:PF,gamma:G,erf:ERF}=P.math;
+const close=(a,b,tol,msg)=>assert.ok(Math.abs(a-b)<=tol,`${msg}: ${a} vs ${b}`);
+// 28 integrals: default t, explicit variable, x in bounds and body, endpoint singularity, reversed bounds
+close(ev1("int(t^2, 0, x)",3),9,1e-9,"int t^2");close(ev1("int(e^(-t^2), 0, x)",10),Math.sqrt(Math.PI)/2,1e-7,"gaussian");
+close(ev1("int(sin(t)/t, 0, x)",1),0.946083070367183,1e-9,"Si(1), 0/0 at t=0 never evaluated");
+close(ev1("int(u*x, u, 0, 2)",5),10,1e-9,"explicit var u, x in body");close(ev1("int(1, x, 0)",3),-3,1e-12,"reversed bounds");
+close(ev1("int(int(1, s, 0, t), 0, x)",2),2,1e-9,"nested");close(ev1("int(1/sqrt(t), 0, 1)"),2,0.05,"integrable singularity, approx");
+// 29 derivatives: d(x^3) at 2 = 12, d(d(sin)) = -sin, d of an integral = integrand, explicit variable
+close(ev1("d(x^3)",2),12,1e-6,"d x^3");close(ev1("d(d(sin(x)))",1),-Math.sin(1),1e-3,"second derivative");
+close(ev1("d(int(e^(-t^2), 0, x))",0.7),Math.exp(-0.49),1e-6,"FTC");close(ev1("int(d(t^2, t), 0, x)",3),9,1e-6,"d with explicit var");
+// 30 piecewise and comparisons
+near(ev1("if(x < 0, -x, x^2)",-3),3,"if true");near(ev1("if(x < 0, -x, x^2)",3),9,"if false");assert.ok(Number.isNaN(ev1("if(x > 0, 1)",-1)),"if without else is undefined");
+near(ev1("(x >= 1)*x",2),2,"iverson");near(ev1("(x >= 1)*x",0.5),0,"iverson 0");near(ev1("if(0 < x < 1, 1, 0)",0.5),1,"chain");near(ev1("if(0 < x < 1, 1, 0)",2),0,"chain false");
+near(ev1("if(x<0 or x>2, 1, 0)",3),1,"or");near(ev1("if(x>0 and x<2, 1, 0)",3),0,"and");near(ev1("if(x>0 && x<2, 1, 0)",1),1,"&&");
+near(ev1("if(x = 1, 5, 6)",1),5,"= as ==");near(ev1("if(x != 1, 5, 6)",1),6,"!=");near(ev1("if(x ≤ 1, 5, 6)",1),5,"≤");
+near(ev1("1+2 < 4"),1,"+ binds tighter than <");near(ev1("if(x<0, 1/0, 2)",1),2,"lazy: other branch not evaluated issue-free");
+// 31 sums, products, factorial
+near(ev1("sum(k, k, 1, 100)"),5050,"sum");close(ev1("sum(x^k/k!, k, 0, 15)",1),Math.E,1e-9,"taylor e");near(ev1("prod(k, k, 1, 5)"),120,"prod");
+near(ev1("5!"),120,"5!");near(ev1("2x!",3),12,"2*(x!)");near(ev1("3!^2"),36,"! before ^");close(ev1("0.5!"),Math.sqrt(Math.PI)/2,1e-9,"gamma factorial");
+near(ev1("sum(k, k, 1, x)",3.7),6,"bounds rounded inwards");near(ev1("sum(1, k, 5, 1)"),0,"empty sum");assert.ok(Number.isNaN(ev1("sum(1, k, 0, 1e9)")),"too many terms -> undefined, no freeze");
+near(ev1("sum(sum(1, j, 1, k), k, 1, 3)"),6,"nested sums");
+// 32 special functions
+close(G(5),24,1e-9,"gamma 5");close(G(0.5),Math.sqrt(Math.PI),1e-9,"gamma 1/2");close(ERF(1),0.8427007929,2e-7,"erf");close(ev1("erfc(0)"),1,1e-7,"erfc");
+close(ev1("normpdf(0)"),1/Math.sqrt(2*Math.PI),1e-12,"normpdf");close(ev1("normpdf(x, 1, 2)",1),1/(2*Math.sqrt(2*Math.PI)),1e-12,"normpdf mu sigma");
+close(ev1("normcdf(1.96)"),0.975,1e-4,"normcdf");close(ev1("normcdf(x, 10, 2)",10),0.5,1e-7,"normcdf mu");near(ev1("binom(5, 2)"),10,"binom");near(ev1("fact(4)"),24,"fact");
+// 33 errors for the new forms
+err(()=>C("int(t^2, 0)"),/int needs/);err(()=>C("int(t^2, x+1, 0, 1)"),/single name/);err(()=>C("sum(k^2, 1, 10)"),/sum needs/);err(()=>C("sum(k, pi, 1, 3)"),/can't be used as a variable/);
+err(()=>C("t^2"),/Variables other than x only exist inside/);err(()=>C("if(x)"),/if needs/);err(()=>C("d(x, 1, 2)"),/d needs/);err(()=>C("d(t^2, t)"),/not a variable here/);
+err(()=>C("intx"),/Write int\(x\) instead of intx/);err(()=>C("int(t, 0, x"),/Missing "\)"/);err(()=>C("normpdf(1,2,3,4)"),/1 to 3 values/);err(()=>C("sum(k, k, 1, 10)k"),/Variables other than x/);
+// 34 several curves: shared y range, colors, titles, per-function errors
+assert.equal(PF("sin(x); cos(x) ;").length,2);assert.deepEqual(PF("y = x^2; f(x)=2x; g( x ) = 3").map(q=>q.src),["x^2","2x","3"]);near(PF("y = x^2")[0].f(3),9,"y= stripped");near(PF("x == 1")[0].f(1),1,"== kept");assert.equal(PF("if(x<0, 1, 2); x").length,2);err(()=>PF("sin(x); sinx"),/Function 2: Write sin\(x\)/);err(()=>PF(" ; "),/Write a function/);
+pl=B([C("x"),C("2x")],0,1,{width:100,height:100,samples:11});assert.equal(pl.curves.length,2);near(pl.yhi,2,"shared range");near(pl.curves[0].segments[0][10][1],pl.sy(1),"x=1 at y=1");
+m=await mk(fd);Object.assign(m.state(),{scrollX:0,scrollY:0,width:1000,height:800,currentItemStrokeColor:"#2f9e44"});
+r=mkEA({x:400,y:300});const colors=[];const realAdd=null;
+{const ea0=global.window.ExcalidrawAutomate.getAPI();const addLine=ea0.addLine,addText=ea0.addText;ea0.addLine=(pts)=>{colors.push(["line",ea0.style.strokeColor,pts.length]);return addLine(pts)};ea0.addText=(x,y,t)=>{colors.push(["text",ea0.style.strokeColor,t]);return addText(x,y,t)}}
+await m.p.insertPlot(m.p.findView(m.canvas),"sin(x); d(sin(x)); -sin(x)","(0, 2pi)");
+const curveCols=colors.filter(c=>c[0]==="line"&&c[2]>3).map(c=>c[1]);assert.deepEqual([...new Set(curveCols)],["#2f9e44","#1e1e1e","#e03131"],"pen color, then other presets");
+const titles=colors.filter(c=>c[0]==="text"&&c[2].startsWith("y = "));assert.deepEqual(titles.map(t=>[t[2],t[1]]).sort(),[["y = -sin(x)","#e03131"],["y = d(sin(x))","#1e1e1e"],["y = sin(x)","#2f9e44"]].sort());
+// 35 heavy input stays reasonable
+let t0=Date.now();B(C("int(sin(t)/t, 0, x)"),-20,20,{width:240,height:160,samples:400});const tInt=Date.now()-t0;
+t0=Date.now();B(C("d(int(e^(-t^2), 0, x))"),-3,3,{width:240,height:160,samples:400});const tD=Date.now()-t0;
+assert.ok(tInt<500&&tD<500,`fast enough: ${tInt}ms, ${tD}ms`);
+// 36 signal functions
+near(ev1("rect(x)",0.2),1,"rect in");near(ev1("rect(x)",0.5),0.5,"rect edge");near(ev1("rect(x)",0.7),0,"rect out");near(ev1("rect(x/4)",1.9),1,"rect(t/T)");
+near(ev1("tri(x)",0.25),0.75,"tri");near(ev1("tri(x)",-2),0,"tri out");near(ev1("sinc(x)",0),1,"sinc 0");close(ev1("sinc(x)",0.5),2/Math.PI,1e-12,"sinc normalized");close(ev1("sinc(x)",3),0,1e-12,"sinc zeros at integers");
+near(ev1("u(x)",0),1,"u(0)");near(ev1("u(x)",-0.1),0,"u neg");near(ev1("step(x-1)",2),1,"step");near(ev1("heaviside(x)",-1),0,"heaviside");near(ev1("ramp(x)",-2),0,"ramp");near(ev1("ramp(x)",2),2,"ramp");
+near(ev1("sgn(x)",-3),-1,"sgn");near(ev1("mod(x, 3)",-1),2,"mod positive");near(ev1("frac(x)",2.25),0.25,"frac");near(ev1("square(x)",0.25),1,"square");near(ev1("square(x)",0.75),-1,"square");near(ev1("sawtooth(x)",0.75),0.5,"sawtooth");
+close(ev1("int(u^2, u, 0, x)",3),9,1e-9,"u still usable as a variable");near(ev1("2u(x)",1),2,"2u(x)");
+// 37 jumps: steps keep the vertical edge, asymptotes break
+pl=B(C("rect(x)"),-1,1,{width:200,height:100,samples:400});assert.equal(pl.segments.length,1,"rect is one connected line with vertical edges");
+pl=B(C("u(x)"),-1,1,{width:200,height:100,samples:401});assert.equal(pl.segments.length,1,"step connected");
+pl=B(C("square(x)"),0,3,{width:200,height:100,samples:400});assert.equal(pl.segments.length,1,"square wave connected");
+pl=B(C("tan(x)"),-3,3,{width:200,height:100,samples:600});assert.ok(pl.segments.length>=3,"tan still broken at asymptotes");
+pl=B(C("1/x"),-1,1,{width:200,height:100,samples:400});assert.equal(pl.segments.length,2,"1/x still broken");
+pl=B(C("1/x"),-1,1,{width:200,height:100,samples:401});assert.equal(pl.segments.length,2,"1/x broken even with a sample at 0");
+console.log("OK: scenarios 36-37 (signals, jumps) passed");
+// 38 LaTeX preview shows how the input is read
+const {previewLatex:PL,bracketEdit:BE,LEGEND:LG}=P.math;
+const tex=(s)=>{const r=PL(s,"");assert.equal(r.error,null,s+": "+r.error);return r.lines[0]};
+assert.equal(tex("1/2x"),"y = \\frac{1}{2} x");assert.equal(tex("2(1/2)"),"y = 2 \\cdot \\frac{1}{2}");assert.equal(tex("(1/2)^2"),"y = {\\left(\\frac{1}{2}\\right)}^{2}");
+assert.equal(tex("-x^2"),"y = -{x}^{2}");assert.equal(tex("log(x)"),"y = \\ln\\left(x\\right)");assert.equal(tex("y = 2x"),"y = 2 x");
+assert.equal(tex("int(e^(-t^2), 0, x)"),"y = \\int_{0}^{x} {e}^{-{t}^{2}} \\, dt");assert.equal(tex("d(x^3-2x)"),"y = \\frac{d}{dx}\\left({x}^{3} - 2 x\\right)");
+assert.equal(tex("if(x<0, -x)"),"y = \\begin{cases} -x & x < 0 \\end{cases}");assert.equal(tex("sum(1/k^2, k, 1, 10)"),"y = \\sum_{k=1}^{10} \\frac{1}{{k}^{2}}");
+assert.equal(tex("(x+1)(x-1)"),"y = \\left(x + 1\\right) \\left(x - 1\\right)");assert.equal(tex("x - (x - 1)"),"y = x - \\left(x - 1\\right)");assert.equal(tex("(x - 1) + x"),"y = x - 1 + x");
+let pr=PL("sin(x); cos(x)","x = [-pi/2; pi]");assert.deepEqual(pr.lines,["y = \\sin\\left(x\\right)","y = \\cos\\left(x\\right)"]);assert.equal(pr.range,"x \\in \\left[\\frac{-\\pi}{2},\\ \\pi\\right]");
+pr=PL("","");assert.deepEqual([pr.lines,pr.range,pr.error],[[],null,null],"empty fields: no preview, no error");
+pr=PL("sinx","");assert.match(pr.error,/sin\(x\)/);pr=PL("x","(1, 1)");assert.match(pr.error,/different/);pr=PL("x; 2+","");assert.match(pr.error,/Function 2/);
+// every LaTeX string for every legend example parses (no error) and evaluates like the parser
+for(const [,items] of LG)for(const it of items){const r=PL(it.ex,"");assert.equal(r.error,null,"legend example "+it.ex+": "+r.error);PF(it.ex)}
+// 39 auto-closing brackets
+assert.deepEqual(BE("sin",3,3,"("),{value:"sin()",start:4,end:4});assert.deepEqual(BE("x+1",0,3,"("),{value:"(x+1)",start:1,end:4},"wraps the selection");
+assert.equal(BE("x+1",0,0,"("),null,"no auto-close right before text");assert.deepEqual(BE("f(, 2)",2,2,"("),{value:"f((), 2)",start:3,end:3},"before a comma");
+assert.deepEqual(BE("sin(x)",5,5,")"),{value:"sin(x)",start:6,end:6},"types over the closing one");assert.equal(BE("sin(x",5,5,")"),null);
+assert.deepEqual(BE("sin()",4,4,"Backspace"),{value:"sin",start:3,end:3},"deletes the pair");assert.equal(BE("sin(x)",4,4,"Backspace"),null);
+assert.deepEqual(BE("",0,0,"["),{value:"[]",start:1,end:1});assert.equal(BE("abc",1,1,"a"),null);
+// 40 the dialog: (i) toggles the legend, legend click inserts, brackets, live preview, submit
+m=await mk(fd);Object.assign(m.state(),{scrollX:0,scrollY:0,width:1000,height:800});
+const plugin=m.p;let drawn=null;plugin.insertPlot=async(v,f,r)=>{drawn=[f,r]};
+const ModalClass=(()=>{let captured;const orig=obsidianStub.Modal.prototype.open;obsidianStub.Modal.prototype.open=function(){captured=this;orig.call(this)};
+  plugin.app.workspace.getActiveViewOfType=()=>({getViewType:()=>"excalidraw",excalidrawAPI:{}});plugin.cmds["insert-function-plot"].checkCallback(false);obsidianStub.Modal.prototype.open=orig;return captured})();
+const dlg=ModalClass;const info=dlg.titleEl.find("qol-plot-info");assert.equal(info.icon,"info");
+const legend=dlg.contentEl.find("qol-plot-legend");assert.ok(legend.hasClass("is-hidden"));info.fire("click");assert.ok(!legend.hasClass("is-hidden"),"(i) opens");info.fire("click");assert.ok(legend.hasClass("is-hidden"),"(i) closes");
+const rows=legend.all("is-clickable");const intRow=rows.find(r=>r.children[0].text.startsWith("int("));
+dlg.fnEl.value="2";dlg.fnEl.selectionStart=dlg.fnEl.selectionEnd=1;intRow.fire("click");assert.equal(dlg.fnEl.value,"2int(, 0, x)");assert.equal(dlg.fnEl.selectionStart,5,"cursor inside int(");
+let ev=dlg.fnEl.fire("keydown",{key:"("});assert.ok(ev.defaultPrevented);assert.equal(dlg.fnEl.value,"2int((), 0, x)");assert.ok(ev.stopped,"keys never reach Excalidraw");
+dlg.fnEl.value="e^(-t^2)";dlg.fnEl.value="int(e^(-t^2), 0, x)";await dlg.updatePreview();
+assert.deepEqual(dlg.previewEl.children.map(c=>c.children[0].text),["y = \\int_{0}^{x} {e}^{-{t}^{2}} \\, dt"]);assert.equal(dlg.errEl.text,"");
+dlg.fnEl.value="int(e^(-t^2), 0";await dlg.updatePreview();assert.match(dlg.errEl.text,/Missing/);assert.ok(dlg.previewEl.hasClass("is-stale"),"old preview faded");assert.equal(dlg.previewEl.children.length,1);
+dlg.fnEl.value="sin(x)";dlg.rangeEl.value="";let en=dlg.fnEl.fire("keydown",{key:"Enter"});assert.equal(fakeEl.focused,dlg.rangeEl,"Enter jumps to the range");
+dlg.rangeEl.value="(0, pi)";dlg.rangeEl.fire("keydown",{key:"Enter"});await new Promise(r=>setImmediate(r));assert.deepEqual(drawn,["sin(x)","(0, pi)"]);assert.ok(dlg.closed);
+assert.deepEqual(plugin.lastPlot,{fn:"sin(x)",range:"(0, pi)"},"remembered for next time");
+console.log("OK: scenarios 38-40 (preview, brackets, legend, dialog) passed");
+console.log(`OK: scenarios 28-35 (integrals, derivatives, piecewise, sums, special, multi-curve) passed  [int ${tInt}ms, d(int) ${tD}ms]`);
+})().catch(e=>{console.error(e);process.exit(1)});

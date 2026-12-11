@@ -1,0 +1,147 @@
+/* invisible container, positioned at the pen tip */
+.pen-color-menu {
+  position: fixed;
+  width: 0;
+  height: 0;
+  z-index: var(--layer-popover, 1000);
+  pointer-events: none;
+}
+
+/* size and position are set from settings.json (colorMenu.swatchSizePx) */
+.pen-color-menu .pen-color-swatch {
+  position: absolute;
+  padding: 0;
+  border-radius: 50%;
+  border: 3px solid #000;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(0, 0, 0, 0.08);
+  cursor: pointer;
+  pointer-events: auto;
+  animation: pen-color-pop 160ms cubic-bezier(0.34, 1.56, 0.64, 1) backwards;
+  transition: transform 120ms ease;
+}
+
+.pen-color-menu .pen-color-swatch:hover {
+  transform: scale(1.12);
+}
+
+.pen-color-menu .pen-color-swatch.is-active {
+  transform: scale(1.15);
+  box-shadow: 0 0 0 3px var(--interactive-accent), 0 4px 12px rgba(0, 0, 0, 0.32);
+}
+
+@keyframes pen-color-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.3);
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* function plot dialog */
+.qol-plot-modal .qol-plot-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.qol-plot-modal .qol-plot-label {
+  min-width: 3.5em;
+  text-align: right;
+  font-family: var(--font-monospace);
+}
+
+.qol-plot-modal .qol-plot-row input {
+  flex: 1;
+  font-family: var(--font-monospace);
+}
+
+.qol-plot-modal .qol-plot-error {
+  min-height: 1.4em;
+  color: var(--text-error);
+}
+
+.qol-plot-modal .qol-plot-buttons {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+
+.qol-plot-info {
+  margin-left: 8px;
+  vertical-align: middle;
+}
+
+.qol-plot-modal .qol-plot-preview {
+  min-height: 2.5em;
+  margin: 4px 0 2px;
+  padding: 4px 10px;
+  border-radius: var(--radius-s);
+  background: var(--background-secondary);
+  overflow-x: auto;
+  transition: opacity 120ms ease;
+}
+
+.qol-plot-modal .qol-plot-preview:empty {
+  display: none;
+}
+
+.qol-plot-modal .qol-plot-preview.is-stale {
+  opacity: 0.4;
+}
+
+.qol-plot-modal .qol-preview-line mjx-container {
+  margin: 0.25em 0 !important;
+  text-align: left !important;
+}
+
+.qol-plot-modal .qol-plot-legend {
+  max-height: 40vh;
+  overflow-y: auto;
+  margin-top: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+}
+
+.qol-plot-modal .qol-plot-legend.is-hidden {
+  display: none;
+}
+
+.qol-plot-modal .qol-legend-hint {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.qol-plot-modal .qol-legend-title {
+  margin: 10px 0 4px;
+  font-weight: var(--font-semibold);
+}
+
+.qol-plot-modal .qol-legend-row {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 2px 4px;
+  border-radius: var(--radius-s);
+}
+
+.qol-plot-modal .qol-legend-row.is-clickable {
+  cursor: pointer;
+}
+
+.qol-plot-modal .qol-legend-row.is-clickable:hover {
+  background: var(--background-modifier-hover);
+}
+
+.qol-plot-modal .qol-legend-row code {
+  flex: 0 0 13em;
+  white-space: nowrap;
+}
+
+.qol-plot-modal .qol-legend-desc {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
