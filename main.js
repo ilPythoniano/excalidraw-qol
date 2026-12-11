@@ -68,6 +68,14 @@ const DEFAULT_SETTINGS = {
     size: 20,                // grid size (the script's "Grid size?")
     majorFrequency: 5,       // a bold line every this many lines (the script's "Major grid frequency")
   },
+  plot3d: {
+    sizePx: 260,             // width of the 3D plot on screen (px)
+    grid: 24,                // squares per side of the surface mesh (more = finer, heavier)
+    azimuthDeg: 35,          // turn around the vertical axis
+    elevationDeg: 28,        // how much from above you look at it (0 = from the side, 90 = from the top)
+    zAspect: 0.6,            // height of the box compared to its width
+    meshWidthPx: 1,          // mesh line width on screen (px)
+  },
   tapDots: {
     remove: true,            // delete the dots drawn by taps and long presses
     maxSizePx: 12,           // max size (screen px) of a dot to remove
@@ -892,7 +900,7 @@ function splitFunctions(src) {
     .map((q) => {
       const m = DEF_RE.exec(q);
       if (m) return { name: m[1].toLowerCase(), label: m[1], v: m[2].toLowerCase(), body: m[3].trim(), title: `${m[1]}(${m[2]}) = ${m[3].trim()}` };
-      const body = q.replace(/^y\s*=(?!=)\s*/i, "").trim(); // "y = ..." typed out of habit
+      const body = q.replace(/^[yz]\s*=(?!=)\s*/i, "").trim(); // "y = ..." / "z = ..." typed out of habit
       return { name: null, label: null, v: "x", body, title: `y = ${body}` };
     });
 }
@@ -914,11 +922,19 @@ function parseItems(src) {
   items.forEach((it, i) => {
     try {
       if (!it.body) throw new Error("Write something after the =");
-      it.ast = parseAST(it.body, [it.v], funcs);
+      // a curve without a name may also use y: then it is a surface z = f(x, y)
+      it.ast = parseAST(it.body, it.name ? [it.v] : ["x", "y"], funcs);
+      it.is3d = !it.name && usesVar(it.ast, "y");
+      if (it.is3d) it.title = `z = ${it.body}`;
     } catch (err) {
       throw new Error(items.length > 1 ? `Function ${i + 1}: ${err.message}` : err.message);
     }
   });
+  const surfaces = items.filter((it) => it.is3d);
+  if (surfaces.length && items.some((it) => !it.is3d && !it.name)) {
+    throw new Error("A 3D plot (a function of x and y) is drawn alone. Other functions can only be named helpers, like f(t) = t^2");
+  }
+  if (surfaces.length > 1) throw new Error("Only one 3D function (of x and y) at a time");
   // f(x) = g(x); g(x) = f(x) would never end
   const uses = (n, out = new Set()) => {
     if (n && typeof n === "object") {
@@ -936,15 +952,50 @@ function parseItems(src) {
   return { items, funcs };
 }
 
+// true when the tree uses the variable (not counting int/sum/prod that use the same letter inside)
+function usesVar(n, name) {
+  if (!n || typeof n !== "object") return false;
+  if (Array.isArray(n)) return n.some((c) => usesVar(c, name));
+  if (n.type === "var") return n.name === name;
+  if ((n.type === "int" || n.type === "sum" || n.type === "prod") && n.v === name) return usesVar(n.a, name) || usesVar(n.b, name);
+  if (n.type === "d" && n.v === name) return true;
+  return Object.entries(n).some(([k, c]) => k !== "cell" && typeof c === "object" && usesVar(c, name));
+}
+
 function parseFunctions(src) {
   const { items, funcs } = parseItems(src);
   if (!items.length) throw new Error("Write a function, for example sin(x)");
   for (const it of items) {
     const g = compileAST(it.ast), v = it.v;
-    it.f = (t) => g({ [v]: t });
+    it.f = it.is3d ? (x, y) => g({ x, y }) : (t) => g({ [v]: t });
     if (it.name) funcs.get(it.name).f = it.f;
   }
-  return items.map((it) => ({ src: it.body, title: it.title, name: it.name, f: it.f }));
+  // 3D: only the surface is drawn, the named functions are its helpers
+  const shown = items.some((it) => it.is3d) ? items.filter((it) => it.is3d) : items;
+  return shown.map((it) => ({ src: it.body, title: it.title, name: it.name, f: it.f, is3d: !!it.is3d }));
+}
+
+// "x = (-2, 2), y = (0, 1)" -> both ranges; just "(-2, 2)" -> the same range for x and y
+function splitXYRange(src) {
+  const s = String(src);
+  let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    if ("([".includes(s[i])) depth++;
+    else if (")]".includes(s[i])) depth--;
+    else if (depth === 0 && /[yY]/.test(s[i]) && (i === 0 || /[\s,;]/.test(s[i - 1]))) {
+      const m = /^[yY]\s*(=|∈|in\b)\s*/.exec(s.slice(i));
+      if (m) return [s.slice(0, i).trim().replace(/[,;]\s*$/, ""), s.slice(i + m[0].length)];
+    }
+  }
+  return [s, null];
+}
+
+function parseRange3d(src) {
+  const [xs, ys] = splitXYRange(src);
+  if (!xs.trim()) throw new Error("Write the x range first, for example x = (-2, 2), y = (-1, 1)");
+  const rx = parseRange(xs);
+  const ry = ys === null ? rx : parseRange(ys);
+  return { x: rx, y: ry };
 }
 
 // "x = (0, 2pi)", "(0, 2pi)", "[0; 2pi]", "0, 2pi" -> { x0, x1, labels }
@@ -991,7 +1042,15 @@ function previewLatex(fnSrc, rangeSrc) {
     const { items } = parseItems(fnSrc);
     for (const it of items) {
       const nm = it.name ? (it.name.length === 1 ? it.name : `\\operatorname{${it.name}}`) : null;
-      out.lines.push(`${nm ? `${nm}\\left(${it.v}\\right)` : "y"} = ${toLatex(it.ast)}`);
+      out.lines.push(`${nm ? `${nm}\\left(${it.v}\\right)` : it.is3d ? "z" : "y"} = ${toLatex(it.ast)}`);
+    }
+    if (items.some((it) => it.is3d) && String(rangeSrc).trim()) {
+      parseRange3d(rangeSrc);
+      const [xs, ys] = splitXYRange(rangeSrc);
+      const tex = (r) => rangeParts(r).map((q) => toLatex(parseAST(q, [])));
+      const [a, b] = tex(xs), [c, d] = ys === null ? [a, b] : tex(ys);
+      out.range = `x \\in \\left[${a},\\ ${b}\\right],\\ y \\in \\left[${c},\\ ${d}\\right]`;
+      return out;
     }
     if (String(rangeSrc).trim()) {
       parseRange(rangeSrc); // same checks as when drawing
@@ -1065,6 +1124,11 @@ const LEGEND = [
     { ex: "sum(x^k/k!, k, 0, 5)", ins: "sum(|, k, 0, 10)", desc: "sum for k from 0 to 5. Also prod" },
     { ex: "if(x < 0, -x, x^2)", ins: "if(|, , )", desc: "piecewise: if condition, value, otherwise" },
     { ex: "(0 < x < 1) * x", ins: " < ", desc: "conditions: < <= > >= == !=, and, or. They give 1 or 0" },
+  ]],
+  ["3D", [
+    { ex: "sin(x) * cos(y)", ins: "y", desc: "a function of x and y is drawn as a 3D surface" },
+    { ex: "z = x^2 - y^2", ins: "z = |", desc: "range: (-2, 2) for both, or x = (-2, 2), y = (0, 1)" },
+    { ex: "f(t) = t^2; f(x) + f(y)", ins: "f(t) = |; f(x) + f(y)", desc: "named helpers can be used, only the surface is drawn" },
   ]],
   ["Several functions", [
     { ex: "f(x) = x^3 - 3x; g(x) = f(x - 1)", ins: "f(x) = |; g(x) = f(x)", desc: "name a function, then use it in the others (any order)" },
@@ -1147,6 +1211,80 @@ function buildPlot(fs, x0, x1, { width, height, samples }) {
     yAxisAtZero,
     sy,
   };
+}
+
+// ---------- 3D surface z = f(x, y) ----------
+
+// The fill that hides what is behind: the drawing background, or white if that is see-through
+// (in dark mode Excalidraw shows white as the dark background, so white works for both themes).
+function opaqueBackground(c) {
+  const v = String(c || "").trim().toLowerCase();
+  if (!v || v === "transparent" || /^#[0-9a-f]{8}$/.test(v) && !v.endsWith("ff") || /^#[0-9a-f]{4}$/.test(v) && !v.endsWith("f")) return "#ffffff";
+  if (/^(rgba|hsla)\(/.test(v) && !/,\s*1(\.0*)?\s*\)$/.test(v)) return "#ffffff";
+  return c;
+}
+
+// Projection of the box [-1,1] x [-1,1] x [-zAspect, zAspect]: turn around z by az, tilt by el.
+// Returns screen [x, y] (y down) and the depth (bigger = nearer to the viewer).
+function project3d(X, Y, Z, az, el) {
+  const p1 = X * Math.cos(az) - Y * Math.sin(az);
+  const p2 = X * Math.sin(az) + Y * Math.cos(az); // bigger = farther back
+  return { sx: p1, sy: -(Z * Math.cos(el) + p2 * Math.sin(el)), depth: -p2 * Math.cos(el) + Z * Math.sin(el) };
+}
+
+// Grid of quads, farthest first (drawn in this order, nearer quads hide the ones behind).
+function buildSurface(f, x0, x1, y0, y1, { size, n, azDeg, elDeg, zAspect }) {
+  n = Math.max(2, Math.round(n));
+  const az = (azDeg * Math.PI) / 180, el = (elDeg * Math.PI) / 180;
+  const zs = [];
+  for (let i = 0; i <= n; i++) {
+    zs.push([]);
+    for (let j = 0; j <= n; j++) {
+      let z;
+      try { z = f(x0 + ((x1 - x0) * i) / n, y0 + ((y1 - y0) * j) / n); } catch (_) { z = NaN; }
+      zs[i].push(Number.isFinite(z) ? z : NaN);
+    }
+  }
+  const finite = [].concat(...zs).filter(Number.isFinite).sort((a, b) => a - b);
+  if (!finite.length) throw new Error("The function is not defined anywhere in this range");
+  const q = (r) => finite[Math.round(r * (finite.length - 1))];
+  let lo = finite[0], hi = finite[finite.length - 1];
+  const qlo = q(0.02), qhi = q(0.98);
+  if (qhi > qlo && hi - lo > 3 * (qhi - qlo)) { lo = qlo; hi = qhi; } // spikes: cut them off
+  if (hi - lo < 1e-9 * Math.max(1, Math.abs(hi))) { lo -= 1; hi += 1; } // flat: a level plane
+  const Zof = (z) => zAspect * (2 * (Math.min(hi, Math.max(lo, z)) - lo) / (hi - lo) - 1);
+  const P = (X, Y, Z) => project3d(X, Y, Z, az, el);
+
+  // scale and place so the box fits size x ... with its top-left corner at 0, 0
+  const box = [];
+  for (const X of [-1, 1]) for (const Y of [-1, 1]) for (const Z of [-zAspect, zAspect]) box.push(P(X, Y, Z));
+  const minX = Math.min(...box.map((p) => p.sx)), maxX = Math.max(...box.map((p) => p.sx));
+  const minY = Math.min(...box.map((p) => p.sy)), maxY = Math.max(...box.map((p) => p.sy));
+  const k = size / (maxX - minX);
+  const to = (p) => [(p.sx - minX) * k, (p.sy - minY) * k];
+
+  const grid = zs.map((row, i) => row.map((z, j) => (Number.isFinite(z) ? P((2 * i) / n - 1, (2 * j) / n - 1, Zof(z)) : null)));
+  const quads = [];
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      const c = [grid[i][j], grid[i + 1][j], grid[i + 1][j + 1], grid[i][j + 1]];
+      if (c.some((p) => !p)) continue; // a hole where the function is not defined
+      quads.push({ pts: c.map(to), depth: c.reduce((s, p) => s + p.depth, 0) / 4 });
+    }
+  }
+  quads.sort((a, b) => a.depth - b.depth);
+
+  // axes along the back edges of the box: from the farthest bottom corner
+  const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([X, Y]) => ({ X, Y, p: P(X, Y, -zAspect) }));
+  const back = corners.reduce((a, b) => (b.p.depth < a.p.depth ? b : a));
+  const axis = (X, Y, Z) => to(P(X, Y, Z));
+  const axes = {
+    origin: to(back.p),
+    x: { from: axis(back.X, back.Y, -zAspect), to: axis(-back.X, back.Y, -zAspect), labels: back.X < 0 ? [x0, x1] : [x1, x0] },
+    y: { from: axis(back.X, back.Y, -zAspect), to: axis(back.X, -back.Y, -zAspect), labels: back.Y < 0 ? [y0, y1] : [y1, y0] },
+    z: { from: axis(back.X, back.Y, -zAspect), to: axis(back.X, back.Y, zAspect), labels: [lo, hi] },
+  };
+  return { quads, axes, zlo: lo, zhi: hi, width: size, height: (maxY - minY) * k };
 }
 
 // Where curves i and j cross: a sign change of fi - fj between two samples, refined by bisection.
@@ -1906,6 +2044,83 @@ class ExcalidrawQoL extends Plugin {
     return ea;
   }
 
+  // ---------- 3D surface ----------
+
+  async insertSurface(view, fn, range) {
+    const s = this.settings.plot3d, s2 = this.settings.functionPlot;
+    const api = view.excalidrawAPI;
+    const st = api.getAppState();
+    const zoom = (st.zoom && st.zoom.value) || 1;
+    const surf = buildSurface(fn.f, range.x.x0, range.x.x1, range.y.x0, range.y.x1, {
+      size: s.sizePx / zoom, n: s.grid, azDeg: s.azimuthDeg, elDeg: s.elevationDeg, zAspect: s.zAspect,
+    });
+    const ea = this.eaFor(view);
+    const c = this.plotCenter(ea, st, zoom);
+    const ox = c.x - surf.width / 2, oy = c.y - surf.height / 2;
+    const P = ([x, y]) => [ox + x, oy + y];
+    const color = st.currentItemStrokeColor || "#1e1e1e";
+    Object.assign(ea.style, {
+      strokeColor: color, backgroundColor: "transparent", strokeStyle: "solid", roughness: 0,
+      opacity: 100, fillStyle: "solid", roundness: null, strokeWidth: s2.axisWidthPx / zoom,
+      startArrowHead: null, endArrowHead: null,
+      fontSize: s2.fontSizePx / zoom, fontFamily: st.currentItemFontFamily || 1,
+    });
+    const ids = [];
+    // axes first: they are at the back, the surface covers them where it is in front
+    const tip = s2.arrowSizePx / zoom;
+    const text = (x, y, t) => {
+      const m = ea.measureText(t);
+      ids.push(ea.addText(x - m.width / 2, y - m.height / 2, t, { textAlign: "center" }));
+    };
+    for (const name of ["x", "y", "z"]) {
+      const a = surf.axes[name];
+      const from = P(a.from), to = P(a.to);
+      const L = Math.hypot(to[0] - from[0], to[1] - from[1]) || 1;
+      const ux = (to[0] - from[0]) / L, uy = (to[1] - from[1]) / L;
+      const end = [to[0] + ux * tip * 2, to[1] + uy * tip * 2]; // a bit past the box
+      ids.push(ea.addLine([from, end]));
+      ids.push(ea.addLine([[end[0] - ux * tip - uy * tip * 0.6, end[1] - uy * tip + ux * tip * 0.6], end,
+        [end[0] - ux * tip + uy * tip * 0.6, end[1] - uy * tip - ux * tip * 0.6]]));
+      text(end[0] + ux * tip * 1.6, end[1] + uy * tip * 1.6, name);
+    }
+    // the surface: quads filled with the background color, from the farthest to the nearest
+    Object.assign(ea.style, { strokeWidth: s.meshWidthPx / zoom, backgroundColor: opaqueBackground(st.viewBackgroundColor) });
+    for (const q of surf.quads) {
+      const id = ea.addLine(q.pts.concat([q.pts[0]]).map(P));
+      const el = typeof ea.getElement === "function" && ea.getElement(id);
+      if (el) el.polygon = true; // closed, so it is filled
+      ids.push(id);
+    }
+    ea.style.backgroundColor = "transparent";
+    if (s2.labels) {
+      const gap = 6 / zoom;
+      const lines = [fn.title,
+        `x \u2208 [${range.x.labels.join(", ")}],  y \u2208 [${range.y.labels.join(", ")}],  z \u2208 [${formatNumber(surf.zlo)}, ${formatNumber(surf.zhi)}]`];
+      let y = oy - gap * 3;
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const m = ea.measureText(lines[i]);
+        ids.push(ea.addText(ox, y - m.height, lines[i], { textAlign: "left" }));
+        y -= m.height;
+      }
+    }
+    ea.addToGroup(ids);
+    await ea.addElementsToView(false, true, true);
+  }
+
+  // last pen/mouse position if it is on screen, otherwise the middle of the screen
+  plotCenter(ea, st, zoom) {
+    const vis = {
+      left: -st.scrollX, top: -st.scrollY,
+      right: -st.scrollX + st.width / zoom, bottom: -st.scrollY + st.height / zoom,
+    };
+    let c = null;
+    try { c = ea.getViewLastPointerPosition(); } catch (_) {}
+    if (!c || !(c.x > vis.left && c.x < vis.right && c.y > vis.top && c.y < vis.bottom)) {
+      c = { x: (vis.left + vis.right) / 2, y: (vis.top + vis.bottom) / 2 };
+    }
+    return c;
+  }
+
   // ---------- auto grid ----------
 
   // Every drawing that gets opened is checked once (again if it is opened later).
@@ -1967,6 +2182,7 @@ class ExcalidrawQoL extends Plugin {
   // Throws (with a message for the user) before touching the drawing if the input is wrong.
   async insertPlot(view, fnSrc, rangeSrc) {
     const fns = parseFunctions(fnSrc);
+    if (fns[0].is3d) return this.insertSurface(view, fns[0], parseRange3d(rangeSrc));
     const range = parseRange(rangeSrc);
     const s = this.settings.functionPlot;
     const api = view.excalidrawAPI;
@@ -1978,15 +2194,7 @@ class ExcalidrawQoL extends Plugin {
     const ea = this.eaFor(view);
 
     // centered on the last pen/mouse position, or on the middle of the screen
-    const vis = {
-      left: -st.scrollX, top: -st.scrollY,
-      right: -st.scrollX + st.width / zoom, bottom: -st.scrollY + st.height / zoom,
-    };
-    let c = null;
-    try { c = ea.getViewLastPointerPosition(); } catch (_) {}
-    if (!c || !(c.x > vis.left && c.x < vis.right && c.y > vis.top && c.y < vis.bottom)) {
-      c = { x: (vis.left + vis.right) / 2, y: (vis.top + vis.bottom) / 2 };
-    }
+    const c = this.plotCenter(ea, st, zoom);
     const ox = c.x - W / 2, oy = c.y - H / 2;
     const P = (x, y) => [ox + x, oy + y];
 
@@ -2111,14 +2319,14 @@ class FunctionPlotModal extends Modal {
       input.addEventListener("input", () => this.schedulePreview());
       return input;
     };
-    this.fnEl = row("f(x) =", "sin(x) + x^2/4", last.fn);
-    this.rangeEl = row("x =", "(-2pi, 2pi)", last.range);
+    this.fnEl = row("Function", "sin(x) + x^2/4", last.fn);
+    this.rangeEl = row("Range", "(-2pi, 2pi)", last.range);
 
     // how the input is understood, as a formula
     this.previewEl = contentEl.createDiv({ cls: "qol-plot-preview" });
     this.errEl = contentEl.createDiv({ cls: "qol-plot-error" });
 
-    // legend, hidden until (i) is clicked; a click on a line inserts it in f(x)
+    // legend, hidden until (i) is clicked; a click on a line inserts it in the function field
     this.legendEl = contentEl.createDiv({ cls: "qol-plot-legend is-hidden" });
     this.legendEl.createDiv({ cls: "qol-legend-hint", text: "Click a line to insert it." });
     for (const [title, items] of LEGEND) {
@@ -2152,7 +2360,7 @@ class FunctionPlotModal extends Modal {
     this.schedulePreview();
   }
 
-  // insert a legend template in f(x) at the cursor; "|" marks where the cursor ends up
+  // insert a legend template in the function field at the cursor; "|" marks where the cursor ends up
   insert(template) {
     const el = this.fnEl;
     const cursorAt = template.indexOf("|");
@@ -2219,7 +2427,7 @@ class FunctionPlotModal extends Modal {
 }
 
 ExcalidrawQoL.math = {
-  recognizeShape, compileExpression, parseFunctions, parseRange, buildPlot, formatNumber, gamma, erf,
+  recognizeShape, buildSurface, parseRange3d, compileExpression, parseFunctions, parseRange, buildPlot, formatNumber, gamma, erf,
   parseAST, toLatex, previewLatex, bracketEdit, LEGEND,
 };
 module.exports = ExcalidrawQoL;

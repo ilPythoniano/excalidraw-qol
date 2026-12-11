@@ -20,7 +20,7 @@ At a glance:
 - **Two finger tap**: undo.
 - **Shape**: draw a circle, rectangle, triangle... by hand and get a clean one.
 - **Auto grid**: the grid of the Set Grid script in every drawing, automatically.
-- **Function plot**: type a function (or several, with names, derivatives and their crossings) and get a small plot.
+- **Function plot**: type a function (or several, with names, derivatives and their crossings) and get a small plot. A function of x and y becomes a **3D surface**.
 
 The gestures work only when Excalidraw's **pen mode** is active (pen mode turns on by itself the first time you draw with a pen). The pen gestures need a **pen** (stylus). Touch and mouse behave as before, except for the two finger tap (undo), and while options mode (below) is on: then nothing reaches the drawing, fingers included.
 
@@ -117,8 +117,8 @@ Drawing functions by hand gets old fast. This draws a small, clean plot of a fun
 ![A function plot drawn in Excalidraw](img/function.png)
 
 1. In an Excalidraw drawing, open the command palette (Ctrl+P) and run **Excalidraw QoL: Insert function plot**. You can also give it a hotkey in Settings → Hotkeys, or open it with the pen: long press, then swipe down (see [options mode](#long-press-for-options-swipe-menu)).
-2. Type the function in `f(x) =`, for example `sin(x) + x^2/4`.
-3. Type the range in `x =`, for example `(-2pi, 2pi)`.
+2. Type the function in **Function**, for example `sin(x) + x^2/4`.
+3. Type the range in **Range**, for example `(-2pi, 2pi)`.
 4. Press Enter.
 
 While you type:
@@ -127,7 +127,7 @@ While you type:
 - **Brackets close themselves**: type `(` and you get `()`. Typing `)` steps over the closing one, and Backspace between `()` deletes both. With text selected, `(` wraps it in brackets.
 - The **(i)** button next to the title opens the list of everything you can write. Click a line to insert it at the cursor.
 
-![The function plot dialog, with the formula preview and the list of functions open](img/function_plot_menu.png)
+![The function plot dialog, with the Function and Range fields and the list of functions open](img/function_plot_menu.png)
 
 The plot appears where your pen or mouse last was (or in the middle of the screen), with:
 
@@ -207,6 +207,24 @@ Integrals and derivatives are computed numerically: the plot is accurate, but th
 - Where the function is not defined (like `sqrt(x)` for negative x) the curve simply stops. Near vertical asymptotes (like `tan(x)` or `1/x`) the very tall parts are cut off.
 - A constant (like `int(1, 1, 100)` = 99) is drawn as a horizontal line together with the x axis, labelled with its value.
 - If something is wrong, the dialog tells you what and nothing is drawn.
+
+#### 3D surfaces
+
+Use `y` in the function and it becomes a surface `z = f(x, y)`, drawn in 3D in the same dialog:
+
+| You write | Range | You get |
+|---|---|---|
+| `sin(x) * cos(y)` | `(-pi, pi)` | Waves. One range is used for both x and y. |
+| `z = x^2 - y^2` | `x = (-2, 2), y = (-1, 1)` | A saddle, with a different range for y. |
+| `f(t) = t^2; exp(-f(x) - f(y))` | `(-2, 2)` | A bump. Named functions can help, only the surface is drawn. |
+
+- The surface is a mesh of small squares, seen from the side and from above. The squares are filled with the background color, so the parts behind are hidden, like when you draw it by hand.
+- The three axes run along the back edges of the box, with arrows and the names x, y, z. Under the title you get the ranges of x, y and z.
+- `z =` at the start is ignored, like `y =` for curves.
+- A 3D surface is drawn alone: write only one function of x and y (plus named helpers). To draw a curve, don't use y.
+- Inside `int(...)`, `sum(...)`, `prod(...)` a letter is its own variable, so `int(y, y, 0, x)` is still a curve of x.
+- Where the function is not defined (like `sqrt(1 - x^2 - y^2)` outside the circle) the surface has a hole. Very tall spikes are cut off.
+- The plot is made of many elements (24 × 24 squares, by default), grouped together. Size, mesh, and viewing angle are in [Settings](#settings) (`plot3d`).
 
 ## Installation
 
@@ -336,6 +354,19 @@ Up to version 1.6 `longPressMs` and `maxMovementPx` were in `colorMenu`: they ar
 | `arrowSizePx` | `8` | Size of the arrow tips of the axes on screen. |
 | `intersections` | `true` | With several curves, mark where they cross with a dot and the coordinates. |
 | `maxIntersections` | `10` | If there are more crossings than this, none are marked. |
+
+### `plot3d`
+
+3D surfaces use the `functionPlot` settings for labels, font, axes and arrows, plus these:
+
+| Setting | Default | What it does |
+|---|---|---|
+| `sizePx` | `260` | Width of the 3D plot on screen. |
+| `grid` | `24` | Squares per side of the mesh. More is finer but heavier (the plot has grid × grid elements). |
+| `azimuthDeg` | `35` | Turns the surface around the vertical axis. |
+| `elevationDeg` | `28` | How much from above you look at it: 0 from the side, 90 from the top. |
+| `zAspect` | `0.6` | Height of the box compared to its width. |
+| `meshWidthPx` | `1` | Thickness of the mesh lines on screen. |
 
 ## License
 

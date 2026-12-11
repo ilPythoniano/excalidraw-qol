@@ -306,6 +306,8 @@ console.log("OK: scenarios 56-62 (shape) passed");
  m=await tap2();T(m,5,"pointerdown",2000,100,100);T(m,6,"pointerdown",2030,200,100);T(m,5,"pointerup",2100,100,100);T(m,6,"pointerup",2120,200,100);assert.equal(m.hist.undo,0,"again: second undo")}
 console.log("OK: scenarios 69-71 (hold to straighten, two finger tap) passed");
 
+
+
 // 13 double tap area follows the zoom, within 8..30 px
 const dt=async(z,dy)=>{const m=await mk(fd,{zoom:z});m.tap(0,100,100);m.tap(200,100,100+dy);runUntil(1000);return tools(m).length===1};
 assert.ok(await dt(1,15)&&!await dt(1,17),"zoom 1: 16px");
@@ -317,7 +319,7 @@ console.log("OK: scenario 13 (zoom) passed");
 
 // 14 settings.json: created with all defaults when missing
 m=await mk(fd);const written=JSON.parse(m.adapter.files["PLUGIN/settings.json"]);
-assert.deepEqual(Object.keys(written),["doubleTap","optionsMode","colorMenu","commandMenu","straightLine","twoFingerTap","shapes","autoGrid","tapDots","functionPlot"]);assert.equal(written.doubleTap.distance,16);assert.equal(written.colorMenu.swatchSizePx,38);
+assert.deepEqual(Object.keys(written),["doubleTap","optionsMode","colorMenu","commandMenu","straightLine","twoFingerTap","shapes","autoGrid","plot3d","tapDots","functionPlot"]);assert.equal(written.doubleTap.distance,16);assert.equal(written.colorMenu.swatchSizePx,38);
 // 15 partial / wrong-typed user file: user values kept, wrong types reset, missing keys added, unknown keys kept
 m=await mk(fd,{files:{"PLUGIN/settings.json":JSON.stringify({doubleTap:{distance:40,maxGapMs:"fast"},myNote:"hi"})}});
 const merged=JSON.parse(m.adapter.files["PLUGIN/settings.json"]);
@@ -386,7 +388,7 @@ assert.equal(F(10),"10");assert.equal(F(3.14159),"3.14");assert.equal(F(-1e-15),
 // 27 insertPlot drives ExcalidrawAutomate: grouped, on top, centered on pointer (or screen when pointer is off screen)
 const mkEA=(pointer)=>{const r={lines:[],arrows:[],texts:[],groups:[],dots:[],added:null,style:{}};let id=0;
   const ea={style:r.style,reset(){},setView(v){r.view=v},getViewLastPointerPosition:()=>pointer,measureText:(t)=>({width:t.length*8,height:16}),
-    addLine(pts){r.lines.push(pts);return "l"+id++},addEllipse(x,y,w,h){r.dots.push([x+w/2,y+h/2,w,{...r.style}]);return "e"+id++},addArrow(pts,o){r.arrows.push([pts,o]);return "a"+id++},addText(x,y,t,o){r.texts.push([x,y,t,o]);return "t"+id++},
+    addLine(pts){const i="l"+id++;r.lines.push(pts);(r.els||(r.els={}))[i]={id:i,bg:r.style.backgroundColor,sw:r.style.strokeWidth};return i},getElement(i){return r.els&&r.els[i]},addEllipse(x,y,w,h){r.dots.push([x+w/2,y+h/2,w,{...r.style}]);return "e"+id++},addArrow(pts,o){r.arrows.push([pts,o]);return "a"+id++},addText(x,y,t,o){r.texts.push([x,y,t,o]);return "t"+id++},
     addToGroup(ids){r.groups.push(ids)},async addElementsToView(...a){r.added=a;return true}};
   global.window.ExcalidrawAutomate={getAPI:(v)=>{r.apiView=v;return ea}};return r};
 m=await mk(fd);const view=m.p.findView(m.canvas);
@@ -538,5 +540,52 @@ err(()=>PF("f(t)=x"),/x can't be used here/);
  r=mkEA({x:400,y:300});m.p.settings.functionPlot.intersections=true;await m.p.insertPlot(vw,"f(x)=x^3-3x; f'(x)","(-2, 2)");
  assert.ok(r.texts.some(q=>q[2]==="f(x) = x^3-3x")&&r.texts.some(q=>q[2]==="y = f'(x)"),"titles");assert.ok(r.dots.length>=2)}
 console.log("OK: scenarios 63-68 (named functions, derivatives, intersections) passed");
+// 72-74 3D surface z = f(x, y)
+{const M=P.math;
+ // 72 parsing: y makes it 3D; helpers allowed; mixing with 2D curves or two surfaces is an error; ranges
+ let q=M.parseFunctions("sin(x)*cos(y)");assert.equal(q.length,1);assert.ok(q[0].is3d);nearS(q[0].f(1,2),Math.sin(1)*Math.cos(2));assert.equal(q[0].title,"z = sin(x)*cos(y)");
+ q=M.parseFunctions("z = x^2 - y^2");assert.equal(q[0].f(1,2),-3);
+ q=M.parseFunctions("f(t) = t^2; f(x) + f(y)");assert.equal(q.length,1,"helper not drawn");assert.equal(q[0].f(1,2),5);
+ assert.ok(!M.parseFunctions("int(y, y, 0, x)")[0].is3d,"y bound inside int: still a curve");
+ nearS(M.parseFunctions("d(x*y, y)")[0].f(3,2),3);
+ assert.throws(()=>M.parseFunctions("x^2; x*y"),/drawn alone/);assert.throws(()=>M.parseFunctions("x*y; x+y"),/one 3D/);
+ assert.throws(()=>M.parseFunctions("f(x) = x*y"),/Unknown name "y"/);
+ assert.deepEqual(((r)=>[r.x.x0,r.x.x1,r.y.x0,r.y.x1])(M.parseRange3d("x = (-2, 2), y = (0, 1)")),[-2,2,0,1]);
+ assert.deepEqual(((r)=>[r.x.x0,r.x.x1,r.y.x0,r.y.x1])(M.parseRange3d("(-1, 3)")),[-1,3,-1,3],"one range: both");
+ assert.equal(M.previewLatex("sin(x)*cos(y)","(0, 1), y = (0, pi)").range,"x \\in \\left[0,\\ 1\\right],\\ y \\in \\left[0,\\ \\pi\\right]");
+ assert.ok(M.previewLatex("x*y","").lines[0].startsWith("z = "));
+ // 73 buildSurface: size, painter's order, holes, spikes, flat
+ let s=M.buildSurface((x,y)=>x*x-y*y,-2,2,-2,2,{size:260,n:10,azDeg:35,elDeg:28,zAspect:0.6});
+ assert.equal(s.quads.length,100);assert.equal(s.zlo,-4);assert.equal(s.zhi,4);nearS(s.width,260);
+ const xs=s.quads.flatMap(q=>q.pts.map(p=>p[0])),ys=s.quads.flatMap(q=>q.pts.map(p=>p[1]));
+ assert.ok(Math.min(...xs)>=-1e-6&&Math.max(...xs)<=260+1e-6&&Math.min(...ys)>=-1e-6&&Math.max(...ys)<=s.height+1e-6,"inside the box");
+ for(let i=1;i<s.quads.length;i++)assert.ok(s.quads[i-1].depth<=s.quads[i].depth,"farthest first");
+ // seen from above: a bump's top quad is drawn after (over) the flat corners
+ s=M.buildSurface((x,y)=>Math.exp(-(x*x+y*y)),-2,2,-2,2,{size:200,n:8,azDeg:35,elDeg:28,zAspect:0.6});
+ const topI=s.quads.findIndex(q=>q.depth===Math.max(...s.quads.map(z=>z.depth)));assert.equal(topI,s.quads.length-1);
+ s=M.buildSurface((x,y)=>Math.sqrt(1-x*x-y*y),-1,1,-1,1,{size:200,n:10,azDeg:35,elDeg:28,zAspect:0.6});assert.ok(s.quads.length<100&&s.quads.length>40,"holes where undefined");
+ s=M.buildSurface((x,y)=>1/(x*x+y*y)**2,-1,1,-1,1,{size:200,n:20,azDeg:35,elDeg:28,zAspect:0.6});assert.ok(s.zhi<1e3,"spike cut: "+s.zhi);
+ s=M.buildSurface(()=>3,-1,1,-1,1,{size:200,n:4,azDeg:35,elDeg:28,zAspect:0.6});assert.equal(s.quads.length,16);assert.ok(s.zlo<3&&s.zhi>3,"flat");
+ assert.throws(()=>M.buildSurface(()=>NaN,-1,1,-1,1,{size:200,n:4,azDeg:35,elDeg:28,zAspect:0.6}),/not defined/);
+ // 74 insertPlot draws it: axes, filled quads in the background color, labels, one group, zoom
+ m=await mk(fd);const v=m.p.findView(m.canvas);
+ Object.assign(m.state(),{scrollX:0,scrollY:0,width:1000,height:800,currentItemStrokeColor:"#e03131",viewBackgroundColor:"#121212",zoom:{value:1}});
+ let r=mkEA({x:400,y:300});await m.p.insertPlot(v,"sin(x)*cos(y)","(-3, 3)");
+ const quads=r.lines.filter(l=>l.length===5);assert.equal(quads.length,24*24);
+ for(const l of quads){assert.deepEqual(l[0],l[4],"closed")}
+ const qe=Object.values(r.els).filter(e=>e.polygon);assert.equal(qe.length,576,"filled");assert.ok(qe.every(e=>e.bg==="#121212"&&e.sw===1));
+ assert.equal(r.lines.length,576+6,"3 axes + 3 tips");assert.equal(r.style.strokeColor,"#e03131");
+ assert.ok(["x","y","z"].every(n=>r.texts.some(t=>t[2]===n)));assert.ok(r.texts.some(t=>t[2]==="z = sin(x)*cos(y)"));
+ assert.ok(r.texts.some(t=>/x ∈ \[-3, 3\], {2}y ∈ \[-3, 3\], {2}z ∈ \[-0.997, 0.997\]/.test(t[2])),r.texts.map(t=>t[2]).join("|"));
+ assert.equal(r.groups.length,1);assert.equal(r.groups[0].length,r.lines.length+r.texts.length);
+ const qx=quads.flatMap(l=>l.map(p=>p[0]));nearS((Math.min(...qx)+Math.max(...qx))/2,400,"centered on the pen");assert.ok(Math.max(...qx)-Math.min(...qx)<=260+1e-6);
+ const firstQ=r.lines.findIndex(l=>l.length===5);assert.ok(r.lines.slice(0,firstQ).length===6,"axes drawn before the surface");
+ m.state().zoom={value:2};r=mkEA({x:400,y:300});await m.p.insertPlot(v,"x*y","x=(0,1), y=(0,1)");
+ const qx2=r.lines.filter(l=>l.length===5).flatMap(l=>l.map(p=>p[0]));assert.ok(Math.max(...qx2)-Math.min(...qx2)<=130+1e-6,"size / zoom");
+ for(const [bg,want] of [["transparent","#ffffff"],["#12121200","#ffffff"],["rgba(0,0,0,0.5)","#ffffff"],["#fff8e7","#fff8e7"],["#ffffffff","#ffffffff"]]){m.state().viewBackgroundColor=bg;r=mkEA({x:400,y:300});await m.p.insertPlot(v,"x*y","(0,1)");
+  assert.ok(Object.values(r.els).filter(e=>e.polygon).every(e=>e.bg===want),bg+" -> "+want)}
+ m=await mk(fd,{files:{"PLUGIN/settings.json":JSON.stringify({plot3d:{grid:6}})}});Object.assign(m.state(),{scrollX:0,scrollY:0,width:1000,height:800});
+ r=mkEA({x:400,y:300});await m.p.insertPlot(m.p.findView(m.canvas),"x+y","(0,1)");assert.equal(r.lines.filter(l=>l.length===5).length,36,"grid from settings")}
+console.log("OK: scenarios 72-74 (3D surface) passed");
 console.log(`OK: scenarios 28-35 (integrals, derivatives, piecewise, sums, special, multi-curve) passed  [int ${tInt}ms, d(int) ${tD}ms]`);
 })().catch(e=>{console.error(e);process.exit(1)});

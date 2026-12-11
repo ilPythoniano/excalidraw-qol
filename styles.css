@@ -48,9 +48,9 @@
 }
 
 .qol-plot-modal .qol-plot-label {
-  min-width: 3.5em;
+  min-width: 4.5em;
   text-align: right;
-  font-family: var(--font-monospace);
+  color: var(--text-muted);
 }
 
 .qol-plot-modal .qol-plot-row input {

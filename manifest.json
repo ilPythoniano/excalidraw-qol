@@ -1,9 +1,9 @@
 {
   "id": "excalidraw-qol",
   "name": "Excalidraw QoL",
-  "version": "1.9.0",
+  "version": "1.10.0",
   "minAppVersion": "1.0.0",
-  "description": "Quality of life tweaks for Excalidraw: pen double tap to toggle the eraser, pen long press and swipe for undo, redo, colors and tools, hold to straighten a line, two finger tap to undo, stroke to clean shape, automatic grid, quick function plots from the keyboard.",
+  "description": "Quality of life tweaks for Excalidraw: pen double tap to toggle the eraser, pen long press and swipe for undo, redo, colors and tools, hold to straighten a line, two finger tap to undo, stroke to clean shape, automatic grid, quick function plots (also 3D surfaces) from the keyboard.",
   "author": "ilPythoniano",
   "authorUrl": "https://github.com/ilPythoniano",
   "isDesktopOnly": false
