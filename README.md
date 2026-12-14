@@ -16,8 +16,9 @@ At a glance:
 
 - **Pen double tap**: switch between the eraser and your tool.
 - **Pen long press + swipe**: undo (left), redo (right), colors (up), tools (down).
-- **Hold at the end of a stroke**: the stroke becomes a straight line.
+- **Hold at the end of a stroke**: the stroke becomes a straight line, or a clean circle, rectangle, triangle... if that is what you drew.
 - **Two finger tap**: undo.
+- **Brush slider**: with the pen tool, a slider on the left sets the stroke size, a button above it picks the brush (fineliner, fountain pen, highlighter and more), and a second slider below sets the opacity.
 - **Shape**: draw a circle, rectangle, triangle... by hand and get a clean one.
 - **Auto grid**: the grid of the Set Grid script in every drawing, automatically.
 - **Function plot**: type a function (or several, with names, derivatives and their crossings) and get a small plot. A function of x and y becomes a **3D surface**.
@@ -58,14 +59,20 @@ The colors:
 
 The tools menu works the same way: a column of buttons appears below the pen (above it near the bottom of the screen). Keep swiping onto a button and lift the pen, or lift it and tap the button. **Function plot** opens the plot dialog, and the plot is drawn near where you held the pen. **Shape** turns your next stroke into a clean shape (see below).
 
-### Hold to straighten a line
+### Hold to straighten a line or a shape
 
-Draw a stroke and, **without lifting the pen**, keep it still for a moment (0.7 seconds): the stroke becomes a straight line from where you started to where the pen is.
+Draw a stroke and, **without lifting the pen**, keep it still for a moment (0.7 seconds):
+
+- If you drew a **closed shape** (you came back to where you started), it becomes the clean shape: a circle, an ellipse, a rectangle, a square, a diamond, a triangle, or a polygon up to 6 sides. For example draw a wobbly circle, keep the pen still, and you get a perfect circle. The shapes are recognized as with [Shape](#shape-turn-a-stroke-into-a-clean-shape).
+- Anything else (a line, an arc, a V...) becomes a straight line from where you started to where the pen is.
+
+More details:
 
 - Almost horizontal or vertical lines become exactly horizontal or vertical.
 - After the line appears you can lift the pen: moving it before lifting doesn't draw anything.
 - It only happens with the pen tool, and only for strokes longer than a few millimeters, so dots and short marks are never touched. Writing is safe as long as you don't stop with the pen down in the middle of a word.
 - One undo brings back your hand-drawn stroke.
+- To get only straight lines, as in earlier versions, set `shapes` to `false`. For open shapes (an angle, a zigzag) use [Shape](#shape-turn-a-stroke-into-a-clean-shape).
 - The waiting time and how still the pen has to be are in [Settings](#settings) (`straightLine`).
 
 ### Two finger tap to undo
@@ -76,11 +83,55 @@ Tap the drawing with **two fingers** at the same time: it undoes the last thing 
 - Three fingers, or one finger, do nothing.
 - Only in pen mode, where fingers don't draw. Without pen mode the first finger would start a stroke.
 
+### Brush slider
+
+When the pen (freedraw) tool is active, a vertical slider (frosted glass, minimal) appears on the left of the drawing. It replaces Excalidraw's stroke width buttons (hidden while the slider is shown) and disappears when you pick another tool.
+
+- Drag the small bar up for a thicker stroke, down for a thinner one. You can also tap anywhere on the slider to jump there.
+- The highest value (100) is written above the slider, the lowest (1) below. While you drag, the current value is shown next to the bar.
+- The brush, the size and the opacity you pick are remembered, in every drawing and after closing Obsidian. The very first time the size starts in the middle (50). To always start from the defaults, set `remember` to `false`.
+- The scale is geometric: each step makes the stroke a little thicker by the same percentage, so the thin sizes are as easy to pick as the thick ones. 1 is the thinnest pen button of Excalidraw, the middle is a bit thicker than the default pen, 100 is twice the thickest button.
+- It stays on the left of the drawing and follows it when you open or close the sidebars or go full screen.
+- Changing the size is not an undo step, like Excalidraw's buttons.
+- Values, widths, height, position, and whether Excalidraw's buttons are hidden are in [Settings](#settings) (`brushSlider`).
+
+#### Opacity
+
+A second slider, below the first and with the same look, sets the opacity of what you draw: 100% at the top, 10% at the bottom. It starts at 100% (then it remembers your last choice, like the size) and shows the value (like `65%`) while you drag it.
+
+- It replaces Excalidraw's own opacity slider (hidden while this one is shown) and works the same way: it is the opacity of everything you draw next, with any tool.
+- If the drawing is short, both sliders get shorter to fit.
+- Settings in `brushSlider.opacity`.
+
+#### Brushes
+
+The round button above the slider shows the current brush. Tap it to pick another one:
+
+| Brush | What it is like |
+|---|---|
+| Pen | Excalidraw's own pen: the width follows the pressure. |
+| Fineliner | Always the same width, round ends. Good for diagrams. |
+| Pencil | Thin, light pressure effect, slightly pointed ends. |
+| Fountain pen | Strong pressure effect, the stroke starts and ends pointed. |
+| Ink brush | Very pressure sensitive and wider, long pointed ends, like a Japanese brush. |
+| Tapered | Same width in the middle, thin at both ends. Good for lettering. |
+| Marker | Thick, even, round. |
+| Highlighter | Very wide, flat ends, and drawn **under** everything else, so the writing stays readable. Pick a light color for it. |
+| Steady | Smooths out the shaking of the hand: clean curves and handwriting. |
+| Outline | Only the edge of the stroke, hollow inside (filled with the background color if you set one). |
+
+- The brush changes only how the pen draws: the color stays the one you picked, and the other tools are not affected.
+- Each brush has its own width for the same slider position (the highlighter is 4 times the pen, the pencil a bit thinner), so the slider does not move when you switch.
+- The brushes use Excalidraw's custom pen options. If you pick one of Excalidraw's own custom pens, the button shows a plain pen and no brush is highlighted.
+- The list and its order are in `brushSlider.brushes`: remove the brushes you don't use.
+
 ### Shape: turn a stroke into a clean shape
 
 1. With the pen tool selected, long press and swipe down, then pick **Shape**. A small label "Draw a shape in one stroke" appears.
 2. Draw the shape with **one** stroke, without lifting the pen.
 3. Lift the pen: the stroke is replaced by a clean shape, in the same color and about as thick as the ink.
+
+Shortcut for closed shapes: draw them without picking Shape and keep the pen still at the end (see [Hold to straighten a line or a shape](#hold-to-straighten-a-line-or-a-shape)).
 
 It recognizes:
 
@@ -257,6 +308,7 @@ All settings live in `settings.json`, in the plugin folder (`<your vault>/.obsid
 - After editing the file, run the command **Excalidraw QoL: Reload settings.json** (Ctrl+P), or reload Obsidian.
 - If the file is not valid JSON, the plugin shows a notice and uses the defaults until you fix it. Your file is never overwritten in that case.
 - To go back to the defaults, delete the file and reload.
+- The last brush, size and opacity of the [brush slider](#brush-slider) are not settings: the plugin keeps them in its own `data.json`, in the same folder.
 
 Distances marked "px" are screen pixels. Times are in milliseconds.
 
@@ -307,7 +359,8 @@ Up to version 1.6 `longPressMs` and `maxMovementPx` were in `colorMenu`: they ar
 | `enabled` | `true` | Turn "hold to straighten" on or off. |
 | `holdMs` | `700` | How long to keep the pen still at the end of the stroke. |
 | `stillPx` | `5` | The pen counts as still while it moves less than this. |
-| `minLengthPx` | `20` | Only strokes longer than this (from where they started) are straightened. |
+| `minLengthPx` | `20` | Only strokes that got farther than this from where they started are straightened. |
+| `shapes` | `true` | A stroke that comes back to its start and looks like a shape (circle, rectangle, triangle...) becomes that shape. Off: always a straight line. |
 
 ### `twoFingerTap`
 
@@ -317,6 +370,28 @@ Up to version 1.6 `longPressMs` and `maxMovementPx` were in `colorMenu`: they ar
 | `maxDurationMs` | `300` | From the first finger touching to the last one lifting. |
 | `maxGapMs` | `150` | Max time between the two fingers touching. |
 | `maxMovementPx` | `12` | Max movement of each finger. Moving more is a pinch or a pan. |
+
+### `brushSlider`
+
+| Setting | Default | What it does |
+|---|---|---|
+| `enabled` | `true` | Turn the brush slider on or off. |
+| `min` | `1` | Value at the bottom of the slider (written below it). |
+| `max` | `100` | Value at the top (written above it). |
+| `default` | `50` | Where the slider starts the first time (or always, with `remember` off). |
+| `remember` | `true` | Remember the last brush, size and opacity, also after closing Obsidian. They are kept in the plugin's `data.json`, not in `settings.json`. |
+| `minWidth` | `0.25` | Excalidraw stroke width at the bottom. For comparison, the pen buttons are 0.25, 0.5, 1, 2, 4. |
+| `maxWidth` | `8` | Excalidraw stroke width at the top. |
+| `heightPct` | `45` | Height of the slider, % of the drawing height. |
+| `leftPx` | `16` | Distance from the left edge of the drawing. |
+| `hideStrokeButtons` | `true` | Hide Excalidraw's stroke width buttons while the slider is shown. |
+| `opacity.enabled` | `true` | Show the opacity slider below the size slider. |
+| `opacity.min` | `10` | Opacity (%) at the bottom. |
+| `opacity.max` | `100` | Opacity (%) at the top. |
+| `opacity.default` | `100` | Where it starts the first time (or always, with `remember` off). |
+| `opacity.heightPct` | `22` | Height of the opacity slider, % of the drawing height. |
+| `opacity.hideOpacitySlider` | `true` | Hide Excalidraw's opacity slider while this one is shown. |
+| `brushes` | all ten | The brushes in the menu, in order: `pen`, `fineliner`, `pencil`, `fountain`, `brush`, `calligraphy` (Tapered), `marker`, `highlighter`, `smooth` (Steady), `outline`. |
 
 ### `shapes`
 

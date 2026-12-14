@@ -6,8 +6,12 @@
 //    up = preset stroke colors, left = undo, right = redo (step by step, like scrubbing),
 //    down = menu of the plugin's other tools (function plot, shape...).
 //  - shape: after picking it, the next pen stroke becomes a clean circle, rectangle, triangle...
-//  - hold to straighten: keep the pen still at the end of a stroke and it becomes a straight line.
+//  - hold to straighten: keep the pen still at the end of a stroke and it becomes a straight line,
+//    or a clean shape if it looks like one (circle, rectangle, triangle...).
 //  - two finger tap: undo, like Ctrl+Z.
+//  - brush slider: with the pen tool, a vertical slider on the left sets the stroke size,
+//    a button above it picks the kind of brush (fineliner, fountain pen, highlighter...),
+//    and a second slider below sets the opacity.
 //  - auto grid: turns on the grid of the "Set Grid" Excalidraw script in every drawing you open.
 // Keyboard:
 //  - "Insert function plot" command: small cartesian plot of f(x) from x0 to x1.
@@ -17,6 +21,8 @@ const obsidian = require("obsidian");
 const { Plugin, Notice, Modal, ItemView } = obsidian;
 
 const SETTINGS_FILE = "settings.json";
+
+const icon = (el, name) => typeof obsidian.setIcon === "function" && obsidian.setIcon(el, name);
 
 // Every setting with its default value. New settings go here: they are added to the
 // user's settings.json automatically, keeping the values the user already changed.
@@ -48,16 +54,39 @@ const DEFAULT_SETTINGS = {
     enabled: true,           // swipe down in options mode opens the tools menu
   },
   straightLine: {
-    enabled: true,           // keep the pen still at the end of a stroke: it becomes a straight line
+    enabled: true,           // keep the pen still at the end of a stroke: it becomes a straight line (or a shape)
     holdMs: 700,             // how long to keep the pen still
     stillPx: 5,              // the pen counts as still while it moves less than this (px)
     minLengthPx: 20,         // only strokes longer than this (px) are straightened
+    shapes: true,            // a stroke that looks like a shape (circle, rectangle...) becomes that shape
   },
   twoFingerTap: {
     enabled: true,           // tap with two fingers at once: undo (pen mode only)
     maxDurationMs: 300,      // from the first finger down to the last finger up
     maxGapMs: 150,           // max time between the two fingers touching
     maxMovementPx: 12,       // max movement of each finger
+  },
+  brushSlider: {
+    enabled: true,           // with the pen tool, a slider on the left of the drawing sets the stroke size
+    min: 1,                  // value at the bottom of the slider
+    max: 100,                // value at the top
+    default: 50,             // where the slider starts the first time (or always, with remember off)
+    minWidth: 0.25,          // Excalidraw stroke width at the bottom (the thinnest pen button is 0.25)
+    maxWidth: 8,             // Excalidraw stroke width at the top (the thickest pen button is 4)
+    heightPct: 45,           // slider height, % of the drawing height
+    leftPx: 16,              // distance from the left edge of the drawing (px)
+    hideStrokeButtons: true, // hide Excalidraw's stroke width buttons while the slider is shown
+    remember: true,          // keep the last brush, size and opacity (also after closing Obsidian); off: start from the defaults
+    // brushes in the menu, in this order (remove the ones you don't use); see BRUSHES in main.js
+    brushes: ["pen", "fineliner", "pencil", "fountain", "brush", "calligraphy", "marker", "highlighter", "smooth", "outline"],
+    opacity: {
+      enabled: true,         // second slider, below the first one: opacity of what you draw
+      min: 10,               // % at the bottom
+      max: 100,              // % at the top
+      default: 100,          // where it starts the first time (or always, with remember off)
+      heightPct: 22,         // height, % of the drawing height
+      hideOpacitySlider: true, // hide Excalidraw's opacity slider while this one is shown
+    },
   },
   shapes: {
     roughness: 0,            // look of the shapes: 0 clean, 1 hand-drawn, 2 very hand-drawn
@@ -269,6 +298,76 @@ function snapAngle(a, tolDeg, period = Math.PI / 2) {
   let r = ((a % period) + period) % period;
   if (r > period / 2) r -= period;
   return Math.abs(r) < (tolDeg * Math.PI) / 180 ? 0 : r;
+}
+
+// Kinds of brush. Only pen settings change (Excalidraw's per-stroke options), never the color, so
+// other tools are not affected. scale multiplies the slider width (a highlighter is wider than a pen).
+// options are perfect-freehand's: thinning (how much pressure/speed changes the width), smoothing,
+// streamline (steadier lines), taper (thin start/end, in px or true for the whole stroke).
+const ROUND = { cap: true, taper: 0, easing: "linear" };
+const BRUSHES = {
+  pen: { name: "Pen", icon: "pen-line", scale: 1, pen: null }, // Excalidraw's own pen
+  fineliner: { name: "Fineliner", icon: "pen", scale: 0.8, pen: {
+    constantPressure: true, options: { thinning: 0, smoothing: 0.5, streamline: 0.5, easing: "linear", start: ROUND, end: ROUND } } },
+  pencil: { name: "Pencil", icon: "pencil", scale: 0.6, pen: {
+    options: { thinning: 0.25, smoothing: 0.25, streamline: 0.2, easing: "linear", start: { cap: true, taper: 4, easing: "linear" }, end: { cap: true, taper: 4, easing: "linear" } } } },
+  fountain: { name: "Fountain pen", icon: "pen-tool", scale: 1, pen: {
+    options: { thinning: 0.65, smoothing: 0.3, streamline: 0.3, easing: "easeInOutSine", start: { cap: true, taper: 20, easing: "linear" }, end: { cap: true, taper: 30, easing: "easeOutQuad" } } } },
+  brush: { name: "Ink brush", icon: "brush", scale: 1.6, pen: {
+    options: { thinning: 0.9, smoothing: 0.6, streamline: 0.45, easing: "easeOutCubic", start: { cap: true, taper: 40, easing: "easeOutQuad" }, end: { cap: true, taper: 60, easing: "easeOutQuad" } } } },
+  calligraphy: { name: "Tapered", icon: "feather", scale: 1.4, pen: {
+    constantPressure: true, options: { thinning: 0.5, smoothing: 0.5, streamline: 0.5, easing: "linear", start: { cap: true, taper: true, easing: "easeOutSine" }, end: { cap: true, taper: true, easing: "easeOutSine" } } } },
+  marker: { name: "Marker", icon: "paintbrush", scale: 2, pen: {
+    constantPressure: true, options: { thinning: 0, smoothing: 0.7, streamline: 0.6, easing: "linear", start: ROUND, end: ROUND } } },
+  highlighter: { name: "Highlighter", icon: "highlighter", scale: 4, pen: {
+    highlighter: true, constantPressure: true, // drawn under everything else
+    options: { thinning: 0, smoothing: 0.6, streamline: 0.6, easing: "linear", start: { cap: false, taper: 0, easing: "linear" }, end: { cap: false, taper: 0, easing: "linear" } } } },
+  smooth: { name: "Steady", icon: "spline", scale: 1, pen: {
+    options: { thinning: 0.5, smoothing: 0.8, streamline: 0.85, easing: "easeOutSine", start: ROUND, end: ROUND } } },
+  outline: { name: "Outline", icon: "circle-dashed", scale: 2.5, pen: {
+    hasOutline: true, outlineWidth: 1, // only the edge, filled with the background color (none if transparent)
+    options: { thinning: 0.6, smoothing: 0.5, streamline: 0.5, easing: "easeOutSine", start: ROUND, end: ROUND } } },
+};
+
+// complete pen options, as Excalidraw's custom pens store them
+function penOptions(b) {
+  if (!b.pen) return null;
+  return { highlighter: false, constantPressure: false, hasOutline: false, outlineWidth: 1, ...b.pen };
+}
+
+// which brush the drawing is using now (null: one of Excalidraw's custom pens)
+function currentBrush(st, ids) {
+  const o = st.currentStrokeOptions;
+  if (!o) return "pen";
+  const key = JSON.stringify(o);
+  return ids.find((id) => BRUSHES[id] && BRUSHES[id].pen && JSON.stringify(penOptions(BRUSHES[id])) === key) || null;
+}
+
+// Brush slider: value (min..max) <-> Excalidraw stroke width. The scale is geometric, so each step
+// up makes the stroke the same % thicker: fine steps for thin pens, big ones for thick ones.
+const FREEDRAW_WIDTHS = { extraThin: 0.25, thin: 0.5, medium: 1, bold: 2, extraBold: 4 };
+
+function brushWidth(v, s) {
+  const lo = Math.max(0.01, s.minWidth), hi = Math.max(lo, s.maxWidth);
+  const t = s.max === s.min ? 0.5 : (v - s.min) / (s.max - s.min);
+  return lo * Math.pow(hi / lo, Math.min(1, Math.max(0, t)));
+}
+
+// whole number between lo and hi (in either order)
+function clampTo(v, lo, hi) {
+  return Math.round(Math.min(Math.max(lo, hi), Math.max(Math.min(lo, hi), v)));
+}
+
+function brushValue(w, s) {
+  const lo = Math.max(0.01, s.minWidth), hi = Math.max(lo, s.maxWidth);
+  const t = hi === lo ? 0.5 : Math.log(Math.max(lo, Math.min(hi, w)) / lo) / Math.log(hi / lo);
+  return Math.round(s.min + t * (s.max - s.min));
+}
+
+// the width the next pen stroke gets (a free width set by the slider, or the button picked)
+function currentStrokeWidth(st) {
+  if (st.currentItemStrokeWidth > 0) return st.currentItemStrokeWidth;
+  return FREEDRAW_WIDTHS[st.currentItemStrokeWidthKey] || 1;
 }
 
 // Straight line from a to b; almost horizontal or vertical lines become exactly so.
@@ -1345,7 +1444,15 @@ class ExcalidrawQoL extends Plugin {
     this.holdTimer = null;
     this.tt = null;          // two finger tap in progress
     this.gridChecked = new WeakMap(); // view -> path of the drawing already checked by auto grid
+    this.brush = null;       // the brush slider, while it is shown
+    this.brushInit = new WeakSet(); // views where the slider already set its default
     await this.loadSettings();
+    // last brush, size and opacity, in the plugin's data.json (settings.json is only for settings)
+    try {
+      this.pluginData = (await this.loadData()) || {};
+    } catch (_) {
+      this.pluginData = {};
+    }
 
     const passive = { capture: true, passive: true };
     const active = { capture: true, passive: false };
@@ -1368,6 +1475,10 @@ class ExcalidrawQoL extends Plugin {
     this.registerEvent(this.app.workspace.on("file-open", () => this.checkAutoGrid()));
     this.registerEvent(this.app.workspace.on("layout-change", () => this.checkAutoGrid()));
     this.app.workspace.onLayoutReady(() => this.checkAutoGrid());
+    // the brush slider follows the active tool and the size of the drawing
+    this.registerInterval(window.setInterval(() => {
+      try { this.syncBrush(); } catch (_) {}
+    }, 200));
     this.addCommand({
       id: "insert-function-plot",
       name: "Insert function plot",
@@ -1394,6 +1505,7 @@ class ExcalidrawQoL extends Plugin {
     this.reset();
     this.closeMenu();
     this.endOptions();
+    this.hideBrush();
   }
 
   // ---------- settings ----------
@@ -1469,6 +1581,7 @@ class ExcalidrawQoL extends Plugin {
   }
 
   onDown(e) {
+    if (this.brush && this.brush.menu && !this.brush.root.contains(e.target)) this.closeBrushMenu();
     if (this.opts) return block(e); // options mode: nothing reaches the drawing
     if (this.swallow !== null && this.swallow !== undefined) return block(e);
     if (this.menu) {
@@ -1597,7 +1710,8 @@ class ExcalidrawQoL extends Plugin {
     if (!s.enabled || (this.shape && this.shape.view === d.view)) return;
     d.lastX = e.clientX;
     d.lastY = e.clientY;
-    if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < s.minLengthPx) return;
+    // big enough: the farthest the pen got from the start (a circle comes back to where it began)
+    if (d.dist < s.minLengthPx) return;
     if (d.still && Math.hypot(e.clientX - d.still.x, e.clientY - d.still.y) < s.stillPx) return;
     d.still = { x: e.clientX, y: e.clientY };
     this.clearHold();
@@ -1628,7 +1742,15 @@ class ExcalidrawQoL extends Plugin {
       const el = api.getSceneElementsIncludingDeleted().find((x) => x.id === stroke.id && !x.isDeleted);
       if (!el || !el.points || el.points.length < 2) return;
       const pts = el.points.map(([x, y]) => [el.x + x, el.y + y]);
-      this.replaceStroke(d.view, el, straightLine(pts[0], pts[pts.length - 1]));
+      let shape = null;
+      if (this.settings.straightLine.shapes) {
+        // only closed shapes: an open stroke (an arc, a V) stays a straight line, as without shapes
+        const z = (api.getAppState().zoom || {}).value || 1;
+        shape = recognizeShape(pts, 8 / z);
+        if (shape && (shape.type === "line" || shape.type === "polyline")) shape = null;
+      }
+      // not a shape (or shapes off): a straight line, from where the stroke began to where the pen is
+      this.replaceStroke(d.view, el, shape || straightLine(pts[0], pts[pts.length - 1]));
     }, 50);
   }
 
@@ -2121,6 +2243,236 @@ class ExcalidrawQoL extends Plugin {
     return c;
   }
 
+  // ---------- brush slider ----------
+
+  syncBrush() {
+    const s = this.settings.brushSlider, so = s.opacity;
+    const view = s.enabled ? this.activeExcalidrawView() : null;
+    const st = view && view.excalidrawAPI.getAppState();
+    const rect = view && view.contentEl && view.contentEl.getBoundingClientRect();
+    if (!st || !st.activeTool || st.activeTool.type !== "freedraw" || !rect || !rect.height) return this.hideBrush();
+    const b = this.showBrush(view);
+    if (!this.brushInit.has(view)) {
+      // a drawing just opened: the last brush, size and opacity you used, or the defaults
+      this.brushInit.add(view);
+      const mem = (s.remember && this.pluginData.brush) || {};
+      if (this.brushIds().includes(mem.kind)) this.pickBrush(mem.kind);
+      this.setBrush(Number.isFinite(mem.size) ? mem.size : s.default);
+      if (b.op) this.setOpacity(Number.isFinite(mem.opacity) ? mem.opacity : so.default);
+    } else {
+      // follow changes made elsewhere (Excalidraw's own buttons, pens and opacity slider)
+      if (!b.dragging) {
+        b.brush = currentBrush(st, this.brushIds());
+        b.value = brushValue(currentStrokeWidth(st) / this.brushScale(b.brush), s);
+      }
+      if (b.op && !b.op.dragging) b.op.value = clampTo(Number.isFinite(st.currentItemOpacity) ? st.currentItemOpacity : 100, so.min, so.max);
+      this.drawBrush();
+    }
+    // place it on the left of the drawing, centered: it moves with sidebars and full screen
+    let h1 = Math.max(120, (rect.height * s.heightPct) / 100);
+    let h2 = b.op ? Math.max(80, (rect.height * so.heightPct) / 100) : 0;
+    const chrome = b.op ? 170 : 90; // button, labels and gaps
+    const room = rect.height - 40 - chrome;
+    if (h1 + h2 > room && room > 0) {
+      const k = Math.max(0.4, room / (h1 + h2)); // small window: both get shorter
+      h1 *= k;
+      h2 *= k;
+    }
+    b.track.style.height = `${h1}px`;
+    if (b.op) b.op.track.style.height = `${h2}px`;
+    b.root.style.left = `${rect.left + s.leftPx}px`;
+    b.root.style.top = `${rect.top + (rect.height - h1 - h2 - chrome) / 2}px`;
+  }
+
+  showBrush(view) {
+    if (this.brush && this.brush.view === view) return this.brush;
+    this.hideBrush();
+    const s = this.settings.brushSlider, so = s.opacity;
+    const root = document.body.createDiv({ cls: "qol-brush" });
+    const kind = root.createDiv({ cls: "qol-brush-kind", attr: { "aria-label": "Brush" } });
+    const b = (this.brush = { view, root, kind, value: s.default, brush: "pen", menu: null, op: null });
+    root.createDiv({ cls: "qol-brush-label", text: String(s.max) });
+    this.makeSlider(root, b, (t) => this.setBrush(s.min + t * (s.max - s.min)));
+    root.createDiv({ cls: "qol-brush-label", text: String(s.min) });
+    if (so.enabled) {
+      b.op = { value: so.default };
+      root.createDiv({ cls: ["qol-brush-label", "qol-brush-gap"], text: `${so.max}%` });
+      this.makeSlider(root, b.op, (t) => this.setOpacity(so.min + t * (so.max - so.min)));
+      b.op.track.addClass("qol-brush-opacity");
+      root.createDiv({ cls: "qol-brush-label", text: `${so.min}%` });
+    }
+    kind.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    kind.addEventListener("click", () => (b.menu ? this.closeBrushMenu() : this.openBrushMenu()));
+    if (view.contentEl.addClass) {
+      if (s.hideStrokeButtons) view.contentEl.addClass("qol-brush-on");
+      if (b.op && so.hideOpacitySlider) view.contentEl.addClass("qol-opacity-on");
+    }
+    return b;
+  }
+
+  // A vertical slider in parent; sl gets track, fill, thumb, bubble and dragging. pick(t), t = 0 bottom .. 1 top.
+  makeSlider(parent, sl, pick) {
+    const track = parent.createDiv({ cls: "qol-brush-track" });
+    Object.assign(sl, {
+      track,
+      fill: track.createDiv({ cls: "qol-brush-fill" }),
+      thumb: track.createDiv({ cls: "qol-brush-thumb" }),
+      bubble: track.createDiv({ cls: ["qol-brush-value", "is-hidden"] }),
+      dragging: null,
+    });
+    const move = (e) => {
+      const r = track.getBoundingClientRect();
+      pick(Math.min(1, Math.max(0, 1 - (e.clientY - r.top) / r.height)));
+    };
+    track.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      sl.dragging = e.pointerId;
+      try { track.setPointerCapture(e.pointerId); } catch (_) {}
+      sl.bubble.toggleClass("is-hidden", false);
+      move(e);
+    });
+    track.addEventListener("pointermove", (e) => {
+      if (sl.dragging === e.pointerId) move(e);
+    });
+    const end = (e) => {
+      if (sl.dragging !== e.pointerId) return;
+      sl.dragging = null;
+      sl.bubble.toggleClass("is-hidden", true);
+      this.saveBrush();
+    };
+    track.addEventListener("pointerup", end);
+    track.addEventListener("pointercancel", end);
+  }
+
+  brushIds() {
+    const ids = this.settings.brushSlider.brushes;
+    return (Array.isArray(ids) ? ids : []).filter((id) => BRUSHES[id]);
+  }
+
+  brushScale(id) {
+    return (BRUSHES[id] && BRUSHES[id].scale) || 1;
+  }
+
+  openBrushMenu() {
+    const b = this.brush;
+    if (!b) return;
+    this.closeBrushMenu();
+    const menu = (b.menu = b.root.createDiv({ cls: "qol-brush-menu" }));
+    for (const id of this.brushIds()) {
+      const def = BRUSHES[id];
+      const item = menu.createDiv({ cls: ["qol-brush-item", ...(b.brush === id ? ["is-active"] : [])] });
+      icon(item.createSpan({ cls: "qol-brush-item-icon" }), def.icon);
+      item.createSpan({ text: def.name });
+      item.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      item.addEventListener("click", () => {
+        this.pickBrush(id);
+        this.closeBrushMenu();
+        this.saveBrush();
+      });
+    }
+  }
+
+  closeBrushMenu() {
+    const b = this.brush;
+    if (b && b.menu) {
+      b.menu.remove();
+      b.menu = null;
+    }
+  }
+
+  // remember what you picked (after a pick or a drag, not on every move)
+  saveBrush() {
+    const b = this.brush;
+    if (!b || !this.settings.brushSlider.remember) return;
+    const old = this.pluginData.brush || {};
+    this.pluginData.brush = {
+      kind: b.brush || old.kind || "pen", // an Excalidraw custom pen is not one of ours: keep the last brush
+      size: b.value,
+      opacity: b.op ? b.op.value : old.opacity,
+    };
+    Promise.resolve()
+      .then(() => this.saveData(this.pluginData))
+      .catch(() => {});
+  }
+
+  // switch brush, keeping the slider where it is
+  pickBrush(id) {
+    const b = this.brush;
+    if (!b || !BRUSHES[id]) return;
+    b.brush = id;
+    const pen = penOptions(BRUSHES[id]);
+    b.view.excalidrawAPI.updateScene({
+      appState: { currentStrokeOptions: pen, currentItemStrokeVariability: pen && pen.constantPressure ? "constant" : "variable" },
+      storeAction: "update",
+      captureUpdate: "NEVER",
+    });
+    this.setBrush(b.value);
+  }
+
+  // v: slider value (min..max); sets the pen width in the drawing
+  setBrush(v) {
+    const b = this.brush, s = this.settings.brushSlider;
+    if (!b) return;
+    b.value = clampTo(v, s.min, s.max);
+    b.view.excalidrawAPI.updateScene({
+      appState: { currentItemStrokeWidth: brushWidth(b.value, s) * this.brushScale(b.brush) },
+      storeAction: "update",
+      captureUpdate: "NEVER", // not an undo step
+    });
+    this.drawBrush();
+  }
+
+  // v: opacity in % (min..max of the opacity slider); like Excalidraw's own opacity slider
+  setOpacity(v) {
+    const b = this.brush, so = this.settings.brushSlider.opacity;
+    if (!b || !b.op) return;
+    b.op.value = clampTo(v, so.min, so.max);
+    b.view.excalidrawAPI.updateScene({
+      appState: { currentItemOpacity: b.op.value },
+      storeAction: "update",
+      captureUpdate: "NEVER",
+    });
+    this.drawBrush();
+  }
+
+  drawBrush() {
+    const b = this.brush, s = this.settings.brushSlider, so = s.opacity;
+    const draw = (sl, lo, hi, text) => {
+      const pct = hi === lo ? 50 : (100 * (sl.value - lo)) / (hi - lo);
+      sl.thumb.style.bottom = `${pct}%`;
+      sl.fill.style.height = `${pct}%`;
+      sl.bubble.style.bottom = `${pct}%`;
+      sl.bubble.setText(text);
+    };
+    draw(b, s.min, s.max, String(b.value));
+    if (b.op) draw(b.op, so.min, so.max, `${b.op.value}%`);
+    const def = BRUSHES[b.brush];
+    if (b.shownIcon !== b.brush) {
+      b.shownIcon = b.brush;
+      b.kind.empty();
+      icon(b.kind, def ? def.icon : "pen-line");
+    }
+    b.kind.setAttr("aria-label", def ? def.name : "Custom pen");
+  }
+
+  hideBrush() {
+    const b = this.brush;
+    if (!b) return;
+    this.brush = null;
+    b.root.remove();
+    if (b.view.contentEl && b.view.contentEl.removeClass) {
+      b.view.contentEl.removeClass("qol-brush-on");
+      b.view.contentEl.removeClass("qol-opacity-on");
+    }
+  }
+
   // ---------- auto grid ----------
 
   // Every drawing that gets opened is checked once (again if it is opened later).
@@ -2427,7 +2779,7 @@ class FunctionPlotModal extends Modal {
 }
 
 ExcalidrawQoL.math = {
-  recognizeShape, buildSurface, parseRange3d, compileExpression, parseFunctions, parseRange, buildPlot, formatNumber, gamma, erf,
+  brushWidth, brushValue, recognizeShape, buildSurface, parseRange3d, compileExpression, parseFunctions, parseRange, buildPlot, formatNumber, gamma, erf,
   parseAST, toLatex, previewLatex, bracketEdit, LEGEND,
 };
 module.exports = ExcalidrawQoL;

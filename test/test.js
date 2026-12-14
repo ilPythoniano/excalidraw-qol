@@ -1,7 +1,7 @@
 // Logic tests with fake Obsidian and Excalidraw: run with  node test/test.js
 const Module=require("module");const _load=Module._load;
 const notices=[];class Notice{constructor(m){notices.push(m)}}
-class Plugin{constructor(app,manifest){this.app=app;this.manifest=manifest;this.h={};this.cmds={}}registerDomEvent(w,t,f){this.h[t]=f}registerEvent(){}addCommand(c){this.cmds[c.id]=c}}
+class Plugin{constructor(app,manifest){this.app=app;this.manifest=manifest;this.h={};this.cmds={}}registerDomEvent(w,t,f){this.h[t]=f}registerEvent(){}registerInterval(id){this.interval=id}async loadData(){if(this.app.dataFails)throw new Error("x");return this.app.data??null}async saveData(d){this.app.saves=(this.app.saves||0)+1;this.app.data=JSON.parse(JSON.stringify(d))}addCommand(c){this.cmds[c.id]=c}}
 // minimal fake of Obsidian's DOM helpers, enough to drive the dialog
 function fakeEl(tag="div"){const e={tag,children:[],classes:new Set(),listeners:{},text:"",value:"",selectionStart:0,selectionEnd:0,attr:{},
   _add(c){c.parent=e;e.children.push(c);return c},
@@ -20,19 +20,19 @@ Modal.opened=[];
 const obsidianStub={Plugin,Notice,Modal,ItemView,setIcon(el,name){el.icon=name},loadMathJax:async()=>{},renderMath:(src,display)=>{rendered.push(src);const e=fakeEl("mjx");e.text=src;return e},finishRenderMath:async()=>{}};
 Module._load=function(r,...a){return r==="obsidian"?obsidianStub:_load.call(this,r,...a)};
 const assert=require("assert");
-let timers=[],now=0,tid=0;
+let timers=[],now=0,tid=0,intervals=[];
 const runUntil=(t)=>{for(;;){timers.sort((a,b)=>a.at-b.at);const x=timers[0];if(!x||x.at>t)break;timers.shift();now=x.at;x.f()}now=t};
-global.window={setTimeout:(f,ms)=>{const id=++tid;timers.push({id,f,at:now+ms});return id},clearTimeout:(id)=>{timers=timers.filter(x=>x.id!==id)},innerWidth:1000,innerHeight:800};
+global.window={setInterval:(f,ms)=>{intervals.push([f,ms]);return 1000+intervals.length},setTimeout:(f,ms)=>{const id=++tid;timers.push({id,f,at:now+ms});return id},clearTimeout:(id)=>{timers=timers.filter(x=>x.id!==id)},innerWidth:1000,innerHeight:800};
 function el(){const e={children:[],classes:[],style:{},listeners:{},removed:false,
   createDiv(o){const c=el();c.classes.push(...[].concat(o.cls));if(o.text)c.text=o.text;c.parent=e;e.children.push(c);return c},
   createEl(tag,o){const c=el();c.tag=tag;c.classes.push(...[].concat(o.cls));c.attr=o.attr;c.parent=e;e.children.push(c);return c},
-  addClass(k){e.classes.push(k)},toggleClass(k,on){e.classes=e.classes.filter(c=>c!==k);if(on)e.classes.push(k)},setText(x){e.text=x},
+  addClass(k){e.classes.push(k)},empty(){e.children=[]},setAttr(k,v){(e.attr=e.attr||{})[k]=v},createSpan(o={}){const c=e.createDiv({cls:o.cls||[]});c.tag="span";if(o.text)c.text=o.text;return c},toggleClass(k,on){e.classes=e.classes.filter(c=>c!==k);if(on)e.classes.push(k)},setText(x){e.text=x},
   addEventListener(t,f){e.listeners[t]=f},remove(){e.removed=true},
   contains(t){return t===e||e.children.some(c=>c.contains(t))},getBoundingClientRect:()=>({width:250,height:60})};return e}
 global.document={body:el(),elementFromPoint:()=>null};
 global.PointerEvent=class{constructor(type,init){Object.assign(this,init);this.type=type;this.synthetic=true}};
 const P=require("../main.js");
-async function mk(tool,{penMode=true,setting=true,palette,zoom=1,files={},vaultFiles=[],exSettings={},leaves}={}){
+async function mk(tool,{data,dataFails,penMode=true,setting=true,palette,zoom=1,files={},vaultFiles=[],exSettings={},leaves}={}){
   timers=[];now=0;
   const calls=[];let els=[{id:"a",type:"freedraw",width:200,height:50,isDeleted:false,version:1}];
   let state={penMode,activeTool:tool,zoom:{value:zoom},currentItemStrokeColor:"#1e1e1e",colorPalette:palette,newElement:null};
@@ -44,7 +44,7 @@ async function mk(tool,{penMode=true,setting=true,palette,zoom=1,files={},vaultF
   const canvas={tagName:"CANVAS",dispatchEvent(e){calls.push(["dispatch",e.type,e.clientX,e.clientY]);let stopped=false;p.h[e.type](Object.assign({stopPropagation(){stopped=true},preventDefault(){},target:canvas},e));if(e.type==="pointerup"&&!stopped)state={...state,newElement:null}}};const view={excalidrawAPI:api,containerEl:{contains:(t)=>t===canvas}};
   const adapter={files:{...files},async exists(f){return f in this.files},async read(f){return this.files[f]},async write(f,d){this.files[f]=d}};
   const workspace={leaves:leaves||[{view}],ev:{},getLeavesOfType(){return this.leaves},on(n,f){(this.ev[n]=this.ev[n]||[]).push(f)},onLayoutReady(f){f()},trigger(n){(this.ev[n]||[]).forEach(f=>f())}};
-  const app={vault:{adapter,getFiles:()=>vaultFiles},workspace,plugins:{plugins:{"obsidian-excalidraw-plugin":{settings:{penModeDoubleTapEraser:setting,...exSettings}}}}};
+  const app={data,dataFails,vault:{adapter,getFiles:()=>vaultFiles},workspace,plugins:{plugins:{"obsidian-excalidraw-plugin":{settings:{penModeDoubleTapEraser:setting,...exSettings}}}}};
   p=new P(app,{dir:"PLUGIN"});await p.onload();
   const res={stopped:false};
   const ev=(type,t,x,y,extra={})=>{runUntil(t);let prevented=false;res.stopped=false;p.h[type](Object.assign({type,pointerType:"pen",pointerId:1,button:0,target:canvas,timeStamp:t,clientX:x,clientY:y,cancelable:true,preventDefault(){prevented=true},stopPropagation(){res.stopped=true}},extra));if(type==="pointerup"&&!res.stopped)state={...state,newElement:null};return prevented};
@@ -308,6 +308,169 @@ console.log("OK: scenarios 69-71 (hold to straighten, two finger tap) passed");
 
 
 
+// 75-77 brush slider
+{const M=P.math,bs={min:1,max:100,minWidth:0.25,maxWidth:8};
+ // 75 scale: ends, geometric middle, inverse, presets
+ nearS(M.brushWidth(1,bs),0.25);nearS(M.brushWidth(100,bs),8);nearS(M.brushWidth(50.5,bs),Math.sqrt(2));
+ for(const v of [1,7,50,73,100])assert.equal(M.brushValue(M.brushWidth(v,bs),bs),v,"inverse "+v);
+ assert.equal(M.brushValue(100,bs),100,"clamped");assert.equal(M.brushValue(0.01,bs),1);
+ assert.ok(M.brushWidth(30,bs)<M.brushWidth(31,bs),"up = bigger");
+ // 76 shown only with the pen tool in the active drawing; default once; follows Excalidraw's buttons; hides
+ const brushEnv=async(opt={},tool=fd)=>{const m=await mk(tool,opt);const ce=el();ce.getBoundingClientRect=()=>({left:300,top:50,width:800,height:600});
+   ce.removeClass=(k)=>{ce.classes=ce.classes.filter(c=>c!==k)};
+   Object.assign(m.view,{contentEl:ce,getViewType:()=>"excalidraw"});m.app.workspace.getActiveViewOfType=()=>m.view;
+   const tick=()=>intervals.at(-1)[0]();return {m,ce,tick,root:()=>document.body.children.filter(c=>c.classes.includes("qol-brush")&&!c.removed)}};
+ let {m,ce,tick,root}=await brushEnv();assert.equal(intervals.at(-1)[1],200);tick();
+ assert.equal(root().length,1);const r=root()[0];
+ assert.deepEqual(r.children.filter(c=>c.classes.includes("qol-brush-label")).map(c=>c.text),["100","1","100%","10%"],"max above, min below; then the opacity");
+ const track=r.children.find(c=>c.classes.includes("qol-brush-track"));const part=(k)=>track.children.find(c=>c.classes.includes(k));
+ nearS(m.state().currentItemStrokeWidth,M.brushWidth(50,bs),"default 50");assert.equal(part("qol-brush-thumb").style.bottom,`${100*49/99}%`);
+ const sc=m.calls.filter(c=>c[0]==="scene").at(-1)[1];assert.equal(sc.captureUpdate,"NEVER");
+ {const k=390/(270+132);assert.equal(track.style.height,`${270*k}px`,"45% of 600, shrunk to fit with the opacity slider");
+  assert.equal(r.style.left,"316px");assert.equal(r.style.top,`${50+(600-390-170)/2}px`)}
+ assert.ok(ce.classes.includes("qol-brush-on"),"Excalidraw's buttons hidden");assert.ok(part("qol-brush-value").classes.includes("is-hidden"),"value only while dragging");
+ const n=m.calls.length;tick();tick();assert.equal(root().length,1,"one slider");assert.equal(m.calls.length,n,"default set once");
+ // Excalidraw's button picked: the slider follows
+ m.state().currentItemStrokeWidth=undefined;m.state().currentItemStrokeWidthKey="extraBold";tick();assert.equal(part("qol-brush-thumb").style.bottom,`${100*(M.brushValue(4,bs)-1)/99}%`);
+ // other tool: gone, buttons back
+ m.state().activeTool={type:"selection"};tick();assert.equal(root().length,0);assert.ok(!ce.classes.includes("qol-brush-on"));
+ m.state().activeTool=fd;tick();assert.equal(root().length,1,"back with the pen");assert.equal(m.state().currentItemStrokeWidthKey,"extraBold");
+ assert.equal(m.state().currentItemStrokeWidth,undefined,"default not applied again in the same drawing");
+ // no active drawing, or hidden view
+ m.app.workspace.getActiveViewOfType=()=>null;tick();assert.equal(root().length,0);
+ // 77 dragging: up = bigger, value shown while dragging, clamps, settings
+ ({m,ce,tick,root}=await brushEnv({files:{"PLUGIN/settings.json":JSON.stringify({brushSlider:{default:10,max:50,hideStrokeButtons:false}})}}));tick();
+ const r2=root()[0],tr=r2.children.find(c=>c.classes.includes("qol-brush-track"));const pt=(k)=>tr.children.find(c=>c.classes.includes(k));
+ const s2={...bs,max:50};nearS(m.state().currentItemStrokeWidth,M.brushWidth(10,s2),"default from settings");assert.ok(!ce.classes.includes("qol-brush-on"));
+ assert.equal(r2.children.find(c=>c.classes.includes("qol-brush-label")).text,"50");
+ tr.getBoundingClientRect=()=>({top:100,height:200,left:0,width:28});let stop=0;const pe=(y,id=7)=>({clientY:y,pointerId:id,preventDefault(){},stopPropagation(){stop++}});
+ tr.listeners.pointerdown(pe(100));assert.equal(stop,1,"kept from the drawing");assert.ok(!pt("qol-brush-value").classes.includes("is-hidden"));assert.equal(pt("qol-brush-value").text,"50","top = max");
+ nearS(m.state().currentItemStrokeWidth,M.brushWidth(50,s2));
+ tr.listeners.pointermove(pe(200));assert.equal(pt("qol-brush-value").text,"26","middle");
+ tr.listeners.pointermove(pe(900));assert.equal(pt("qol-brush-value").text,"1","below: min");nearS(m.state().currentItemStrokeWidth,0.25);
+ tr.listeners.pointermove(pe(100,8));assert.equal(pt("qol-brush-value").text,"1","other pointer ignored");
+ m.state().currentItemStrokeWidth=8;tick();assert.equal(pt("qol-brush-value").text,"1","not moved by the sync while dragging");
+ tr.listeners.pointermove(pe(900));
+ tr.listeners.pointerup(pe(900));assert.ok(pt("qol-brush-value").classes.includes("is-hidden"),"value hidden after");
+ m.p.onunload();assert.equal(root().length,0,"removed on unload");
+ m=(await brushEnv({files:{"PLUGIN/settings.json":JSON.stringify({brushSlider:{enabled:false}})}}));m.tick();assert.equal(m.root().length,0,"turned off");
+ m.m.p.onunload()}
+console.log("OK: scenarios 75-77 (brush slider) passed");
+
+// 78 brush kinds: menu above the slider, pen options only, width scale, follows Excalidraw's pens
+{const M=P.math,bs={min:1,max:100,minWidth:0.25,maxWidth:8};
+ const env=async(opt={})=>{const m=await mk(fd,opt);const ce=el();ce.getBoundingClientRect=()=>({left:300,top:50,width:800,height:600});ce.removeClass=(k)=>{ce.classes=ce.classes.filter(c=>c!==k)};
+   Object.assign(m.view,{contentEl:ce,getViewType:()=>"excalidraw"});m.app.workspace.getActiveViewOfType=()=>m.view;const tick=()=>intervals.at(-1)[0]();tick();
+   const r=document.body.children.filter(c=>c.classes.includes("qol-brush")&&!c.removed).at(-1);return {m,tick,r,kind:r.children.find(c=>c.classes.includes("qol-brush-kind")),
+     menu:()=>r.children.find(c=>c.classes.includes("qol-brush-menu")&&!c.removed)}};
+ let {m,tick,r,kind,menu}=await env();
+ assert.equal(r.children[0],kind,"brush button on top");assert.equal(kind.icon,"pen-line");assert.equal(kind.attr["aria-label"],"Pen");
+ let stop=0;kind.listeners.pointerdown({preventDefault(){},stopPropagation(){stop++}});assert.equal(stop,1,"kept from the drawing");
+ kind.listeners.click();const items=menu().children;
+ assert.deepEqual(items.map(i=>i.children[1].text),["Pen","Fineliner","Pencil","Fountain pen","Ink brush","Tapered","Marker","Highlighter","Steady","Outline"]);
+ assert.ok(items[0].classes.includes("is-active"));assert.equal(items[7].children[0].icon,"highlighter");
+ items[7].listeners.click();assert.equal(menu(),undefined,"closed after picking");
+ let st=m.state();assert.equal(st.currentStrokeOptions.highlighter,true);assert.equal(st.currentStrokeOptions.options.thinning,0);assert.equal(st.currentItemStrokeVariability,"constant");
+ nearS(st.currentItemStrokeWidth,M.brushWidth(50,bs)*4,"highlighter is 4x wider");assert.equal(kind.icon,"highlighter");
+ assert.ok(m.calls.filter(c=>c[0]==="scene").every(c=>c[1].captureUpdate==="NEVER"),"no undo steps");
+ assert.ok(!("currentItemStrokeColor" in m.calls.filter(c=>c[0]==="scene").at(-2)[1].appState),"color untouched");
+ tick();tick();nearS(m.state().currentItemStrokeWidth,M.brushWidth(50,bs)*4,"sync keeps it");assert.equal(kind.icon,"highlighter");
+ const thumb=r.children.find(c=>c.classes.includes("qol-brush-track")).children.find(c=>c.classes.includes("qol-brush-thumb"));assert.equal(thumb.style.bottom,`${100*49/99}%`,"slider stays at 50");
+ // back to the plain pen
+ kind.listeners.click();menu().children[0].listeners.click();assert.equal(m.state().currentStrokeOptions,null);assert.equal(m.state().currentItemStrokeVariability,"variable");nearS(m.state().currentItemStrokeWidth,M.brushWidth(50,bs));
+ // an Excalidraw custom pen picked elsewhere: no brush highlighted
+ m.state().currentStrokeOptions={highlighter:false,options:{thinning:0.123}};tick();assert.equal(kind.attr["aria-label"],"Custom pen");kind.listeners.click();assert.ok(menu().children.every(i=>!i.classes.includes("is-active")));
+ // tapping elsewhere closes the menu
+ m.ev("pointerdown",5000,10,10);assert.equal(menu(),undefined);
+ // every brush is a valid Excalidraw pen
+ for(const id of ["fineliner","pencil","fountain","brush","calligraphy","marker","smooth","outline"]){kind.listeners.click();const it=menu().children.find(i=>i.children[1].text&&i.children[0].icon);menu().children[["pen","fineliner","pencil","fountain","brush","calligraphy","marker","highlighter","smooth","outline"].indexOf(id)].listeners.click();
+   const o=m.state().currentStrokeOptions;assert.ok(o&&o.options&&"thinning" in o.options&&"start" in o.options&&"end" in o.options&&typeof o.highlighter==="boolean"&&typeof o.hasOutline==="boolean",id);tick();assert.ok(!kind.attr["aria-label"].includes("Custom"),id+" recognized")}
+ m.p.onunload();
+ // list from settings, unknown names skipped
+ ({m,r,kind,menu}=await env({files:{"PLUGIN/settings.json":JSON.stringify({brushSlider:{brushes:["marker","nope","pen"]}})}}));kind.listeners.click();
+ assert.deepEqual(menu().children.map(i=>i.children[1].text),["Marker","Pen"]);m.p.onunload()}
+console.log("OK: scenario 78 (brush kinds) passed");
+
+// 79 opacity slider below the size slider
+{const env=async(opt={},H=1000)=>{const m=await mk(fd,opt);const ce=el();ce.getBoundingClientRect=()=>({left:0,top:0,width:800,height:H});ce.removeClass=(k)=>{ce.classes=ce.classes.filter(c=>c!==k)};
+   Object.assign(m.view,{contentEl:ce,getViewType:()=>"excalidraw"});m.app.workspace.getActiveViewOfType=()=>m.view;const tick=()=>intervals.at(-1)[0]();tick();
+   const r=document.body.children.filter(c=>c.classes.includes("qol-brush")&&!c.removed).at(-1);const tracks=r.children.filter(c=>c.classes.includes("qol-brush-track"));
+   const part=(tr,k)=>tr&&tr.children.find(c=>c.classes.includes(k));return {m,ce,tick,r,size:tracks[0],op:tracks[1],part}};
+ let {m,ce,tick,r,size,op,part}=await env();
+ assert.ok(op&&op.classes.includes("qol-brush-opacity"),"second slider");assert.ok(ce.classes.includes("qol-opacity-on"),"Excalidraw's opacity slider hidden");
+ assert.equal(m.state().currentItemOpacity,100,"default 100%");assert.equal(part(op,"qol-brush-thumb").style.bottom,"100%");
+ assert.ok(m.calls.filter(c=>c[0]==="scene").every(c=>c[1].captureUpdate==="NEVER"));
+ assert.equal(size.style.height,"450px","tall drawing: 45%");assert.equal(op.style.height,"220px","and 22%");
+ op.getBoundingClientRect=()=>({top:500,height:200});const pe=(y,id=9)=>({clientY:y,pointerId:id,preventDefault(){},stopPropagation(){}});
+ op.listeners.pointerdown(pe(600));assert.equal(m.state().currentItemOpacity,55,"middle");assert.equal(part(op,"qol-brush-value").text,"55%");assert.ok(!part(op,"qol-brush-value").classes.includes("is-hidden"));
+ assert.ok(part(size,"qol-brush-value").classes.includes("is-hidden"),"only the slider you drag shows its value");
+ op.listeners.pointermove(pe(2000));assert.equal(m.state().currentItemOpacity,10,"min 10%");
+ m.state().currentItemOpacity=80;tick();assert.equal(part(op,"qol-brush-value").text,"10%","not moved while dragging");
+ op.listeners.pointerup(pe(2000));tick();assert.equal(part(op,"qol-brush-thumb").style.bottom,`${100*70/90}%`,"follows Excalidraw after");
+ const w=m.state().currentItemStrokeWidth;op.listeners.pointerdown(pe(500));op.listeners.pointerup(pe(500));assert.equal(m.state().currentItemStrokeWidth,w,"size untouched");
+ m.p.onunload();assert.ok(!ce.classes.includes("qol-opacity-on"));
+ ({m,ce,r,op}=await env({files:{"PLUGIN/settings.json":JSON.stringify({brushSlider:{opacity:{default:60,min:20,hideOpacitySlider:false}}})}}));
+ assert.equal(m.state().currentItemOpacity,60);assert.ok(!ce.classes.includes("qol-opacity-on"));assert.ok(r.children.some(c=>c.text==="20%"));m.p.onunload();
+ ({m,ce,r,op}=await env({files:{"PLUGIN/settings.json":JSON.stringify({brushSlider:{opacity:{enabled:false}}})}}));
+ assert.equal(op,undefined,"off: one slider");assert.equal(m.state().currentItemOpacity,undefined);assert.ok(!ce.classes.includes("qol-opacity-on"));m.p.onunload()}
+console.log("OK: scenario 79 (opacity slider) passed");
+
+// 80 the last brush, size and opacity are remembered (data.json), also after closing Obsidian
+{const M=P.math,bs={min:1,max:100,minWidth:0.25,maxWidth:8};
+ const env=async(opt={})=>{const m=await mk(fd,opt);const ce=el();ce.getBoundingClientRect=()=>({left:0,top:0,width:800,height:1000});ce.removeClass=(k)=>{ce.classes=ce.classes.filter(c=>c!==k)};
+   Object.assign(m.view,{contentEl:ce,getViewType:()=>"excalidraw"});m.app.workspace.getActiveViewOfType=()=>m.view;const tick=()=>intervals.at(-1)[0]();tick();await null;
+   const r=document.body.children.filter(c=>c.classes.includes("qol-brush")&&!c.removed).at(-1);const tracks=r.children.filter(c=>c.classes.includes("qol-brush-track"));
+   const kind=r.children.find(c=>c.classes.includes("qol-brush-kind"));
+   const pick=(name)=>{kind.listeners.click();r.children.find(c=>c.classes.includes("qol-brush-menu")&&!c.removed).children.find(i=>i.children[1].text===name).listeners.click()};
+   tracks.forEach(t=>t.getBoundingClientRect=()=>({top:0,height:100}));const pe=(y,id=5)=>({clientY:y,pointerId:id,preventDefault(){},stopPropagation(){}});
+   const drag=(tr,y)=>{tr.listeners.pointerdown(pe(y));tr.listeners.pointermove(pe(y));tr.listeners.pointerup(pe(y))};
+   return {m,tick,kind,pick,drag,size:tracks[0],op:tracks[1]}};
+ const flush=async()=>{for(let i=0;i<5;i++)await null};
+ let e=await env();await flush();assert.equal(e.m.app.saves,undefined,"opening saves nothing");
+ e.pick("Highlighter");await flush();assert.deepEqual(e.m.app.data.brush,{kind:"highlighter",size:50,opacity:100});
+ e.size.listeners.pointerdown(pe0=({clientY:0,pointerId:5,preventDefault(){},stopPropagation(){}}));e.size.listeners.pointermove({...pe0,clientY:10});await flush();
+ assert.equal(e.m.app.saves,1,"not saved while dragging");e.size.listeners.pointerup(pe0);await flush();assert.equal(e.m.app.saves,2,"saved when the pen lifts");
+ e.drag(e.op,50);await flush();assert.deepEqual(e.m.app.data.brush,{kind:"highlighter",size:90,opacity:55});
+ // an Excalidraw custom pen: the last brush of ours is kept
+ e.m.state().currentStrokeOptions={options:{thinning:0.1}};e.tick();e.drag(e.size,90);await flush();assert.equal(e.m.app.data.brush.kind,"highlighter");assert.equal(e.m.app.data.brush.size,11);
+ const saved=JSON.parse(JSON.stringify(e.m.app.data));e.m.p.onunload();
+ // closing and opening again: everything comes back
+ e=await env({data:saved});let st=e.m.state();
+ assert.equal(st.currentStrokeOptions.highlighter,true,"brush back");nearS(st.currentItemStrokeWidth,M.brushWidth(11,bs)*4,"size back");assert.equal(st.currentItemOpacity,55,"opacity back");assert.equal(e.kind.icon,"highlighter");
+ e.m.p.onunload();
+ // remember off: defaults, nothing saved
+ e=await env({data:saved,files:{"PLUGIN/settings.json":JSON.stringify({brushSlider:{remember:false}})}});st=e.m.state();
+ assert.equal(st.currentStrokeOptions,undefined);nearS(st.currentItemStrokeWidth,M.brushWidth(50,bs));assert.equal(st.currentItemOpacity,100);e.pick("Marker");await flush();assert.equal(e.m.app.saves,undefined);e.m.p.onunload();
+ // the saved brush was removed from the list: plain pen, saved size kept
+ e=await env({data:saved,files:{"PLUGIN/settings.json":JSON.stringify({brushSlider:{brushes:["pen","marker"]}})}});st=e.m.state();
+ assert.equal(st.currentStrokeOptions,undefined);nearS(st.currentItemStrokeWidth,M.brushWidth(11,bs));e.m.p.onunload();
+ // data.json unreadable: the plugin still starts, with the defaults
+ e=await env({dataFails:true});nearS(e.m.state().currentItemStrokeWidth,M.brushWidth(50,bs));e.pick("Pencil");await flush();assert.equal(e.m.app.data.brush.kind,"pencil");e.m.p.onunload()}
+console.log("OK: scenario 80 (brush memory) passed");
+
+// 81 hold at the end of a stroke: a closed shape becomes that shape, the rest a straight line
+{const N=48;const ring=(f)=>Array.from({length:N+4},(_,i)=>f(2*Math.PI*i/N));
+ const sq=(L)=>{const p=[];for(let i=0;i<=12;i++)p.push([i*L/12,0]);for(let i=1;i<=12;i++)p.push([L,i*L/12]);for(let i=1;i<=12;i++)p.push([L-i*L/12,L]);for(let i=1;i<=13;i++)p.push([0,L-i*L/12]);return p.map(([x,y])=>[x+Math.sin(x*7+y)*1.2,y+Math.cos(x+y*5)*1.2])};
+ const tri=(L)=>{const A=[0,0],B=[L,0],C=[L/2,L*0.87],seg=(p,q)=>Array.from({length:14},(_,i)=>[p[0]+(q[0]-p[0])*i/14,p[1]+(q[1]-p[1])*i/14]);return [...seg(A,B),...seg(B,C),...seg(C,A),[2,1]]};
+ // the pen goes round and comes back near the start (moving), then stays still there
+ const hold=async(pts,opt={},moves)=>{shapeEA();const m=await mk(fd,opt);m.down(0,100,100);const el=m.els().at(-1);
+   Object.assign(el,{x:0,y:0,points:pts,strokeColor:"#2f9e44",strokeWidth:1,opacity:100,groupIds:[],frameId:null});
+   let t=0;for(const [x,y] of (moves||[[160,40],[220,100],[160,160],[110,130],[104,112],[100,104],[108,100],[100,96],[108,92],[100,92],[108,96],[100,100],[108,104],[100,104],[108,100],[100,96]])){t+=100;m.ev("pointermove",t,x,y)}
+   const early=m.calls.some(c=>c[0]==="dispatch");for(const [x,y] of [[105,93],[104,93]]){t+=100;m.ev("pointermove",t,x,y)}runUntil(t+900);
+   const sc=m.calls.filter(c=>c[0]==="scene").at(-1);return {early,made:sc&&sc[1].elements.at(-1),up:sc&&sc[1],el,m}};
+ let r=await hold(ring((a)=>[60+60*Math.cos(a)+Math.sin(a*5),60*Math.sin(a)+Math.cos(a*3)]));
+ assert.equal(r.early,false,"still drawing near the start: not yet");assert.equal(r.made.type,"ellipse","circle");nearS(r.made.w||2*r.made.rx||r.made.width,120,"size");
+ assert.ok(r.up.elements.find(e=>e.id===r.el.id).isDeleted,"stroke replaced");assert.equal(r.up.captureUpdate,"IMMEDIATELY","one undo step");
+ r=await hold(sq(100));assert.equal(r.made.type,"rectangle","square");
+ r=await hold(tri(120));assert.equal(r.made.type,"line","triangle: closed line");assert.ok(r.made.polygon,"triangle filled shape");
+ // open strokes stay straight lines: an arc, a V
+ const arc=Array.from({length:N},(_,i)=>{const a=Math.PI+Math.PI*i/(N-1);return [80+80*Math.cos(a),80+80*Math.sin(a)]});
+ r=await hold(arc,{},[[140,40],[200,100],[260,100]]);assert.equal(r.made.type,"line");assert.equal(r.made.pts.length,2,"arc: straight line");
+ r=await hold([...Array.from({length:20},(_,i)=>[i*4,i*6]),...Array.from({length:20},(_,i)=>[80+i*4,120-i*6])],{},[[140,160],[200,100]]);assert.equal(r.made.pts.length,2,"V: straight line");
+ // shapes off: a circle is a straight line too
+ r=await hold(ring((a)=>[60+60*Math.cos(a),60*Math.sin(a)]),{files:{"PLUGIN/settings.json":JSON.stringify({straightLine:{shapes:false}})}});assert.equal(r.made.type,"line");assert.equal(r.made.pts.length,2)}
+console.log("OK: scenario 81 (hold: shapes) passed");
+
 // 13 double tap area follows the zoom, within 8..30 px
 const dt=async(z,dy)=>{const m=await mk(fd,{zoom:z});m.tap(0,100,100);m.tap(200,100,100+dy);runUntil(1000);return tools(m).length===1};
 assert.ok(await dt(1,15)&&!await dt(1,17),"zoom 1: 16px");
@@ -319,7 +482,7 @@ console.log("OK: scenario 13 (zoom) passed");
 
 // 14 settings.json: created with all defaults when missing
 m=await mk(fd);const written=JSON.parse(m.adapter.files["PLUGIN/settings.json"]);
-assert.deepEqual(Object.keys(written),["doubleTap","optionsMode","colorMenu","commandMenu","straightLine","twoFingerTap","shapes","autoGrid","plot3d","tapDots","functionPlot"]);assert.equal(written.doubleTap.distance,16);assert.equal(written.colorMenu.swatchSizePx,38);
+assert.deepEqual(Object.keys(written),["doubleTap","optionsMode","colorMenu","commandMenu","straightLine","twoFingerTap","brushSlider","shapes","autoGrid","plot3d","tapDots","functionPlot"]);assert.equal(written.doubleTap.distance,16);assert.equal(written.colorMenu.swatchSizePx,38);
 // 15 partial / wrong-typed user file: user values kept, wrong types reset, missing keys added, unknown keys kept
 m=await mk(fd,{files:{"PLUGIN/settings.json":JSON.stringify({doubleTap:{distance:40,maxGapMs:"fast"},myNote:"hi"})}});
 const merged=JSON.parse(m.adapter.files["PLUGIN/settings.json"]);
