@@ -184,7 +184,7 @@ The plot appears where your pen or mouse last was (or in the middle of the scree
 
 - the x and y axes (at zero when zero is in view, otherwise on the edge),
 - the curve, in your current stroke color,
-- labels for x0 and x1, the lowest and highest y, and the function itself.
+- labels for x0 and x1, the lowest and highest y, and the function itself. Where a curve would run over a label, the label moves to the other side of its axis.
 
 The function above the plot is written as math, like in the dialog preview: real fractions, raised exponents, square roots, |absolute values|, integrals and sums with their limits, and braces for `if(...)`. It is made of normal Excalidraw texts and lines in the drawing's font and the curve's color, grouped with the plot (no extra files). To get it as you typed it (`y = sin(x)/x`), set `titleStyle` to `"text"` in [Settings](#settings).
 

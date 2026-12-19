@@ -892,6 +892,23 @@ const TITLE_FUNCS = { asin: "arcsin", acos: "arccos", atan: "arctan", log: "ln",
 const MATH_CMP = { "<": "<", "<=": "\u2264", ">": ">", ">=": "\u2265", "==": "=", "!=": "\u2260" };
 const MATH_BASELINE = 0.78; // the baseline sits at 78% of a text box, from its top
 
+// does the segment a-b touch the box [x0, x1] x [y0, y1]? (Liang-Barsky clipping)
+function segmentHitsBox(a, b, x0, y0, x1, y1) {
+  const dx = b[0] - a[0], dy = b[1] - a[1];
+  let t0 = 0, t1 = 1;
+  for (const [p, q] of [[-dx, a[0] - x0], [dx, x1 - a[0]], [-dy, a[1] - y0], [dy, y1 - a[1]]]) {
+    if (p === 0) {
+      if (q < 0) return false;
+    } else {
+      const r = q / p;
+      if (p < 0) t0 = Math.max(t0, r);
+      else t1 = Math.min(t1, r);
+      if (t0 > t1) return false;
+    }
+  }
+  return true;
+}
+
 function layoutMath(node, size, measure) {
   const bounds = (items) => {
     let top = 0, bot = 0;
@@ -2831,18 +2848,47 @@ class ExcalidrawQoL extends Plugin {
         ids.push(ea.addText(tx, y - m.height / 2, t, { textAlign: align }));
         return m;
       };
-      // x0 and x1 under the x axis
+      // how many curve segments cross a label box (plot coordinates, centered on cx, cy)
+      const crossed = (cx, cy, m) => {
+        const x0 = cx - m.width / 2 - gap / 2, x1 = cx + m.width / 2 + gap / 2;
+        const y0 = cy - m.height / 2, y1 = cy + m.height / 2;
+        let n = 0;
+        for (const curve of plot.curves) {
+          for (const seg of curve.segments) {
+            for (let k = 1; k < seg.length; k++) {
+              if (segmentHitsBox(seg[k - 1], seg[k], x0, y0, x1, y1)) n++;
+            }
+          }
+        }
+        return n;
+      };
+      // the first side the curves leave free (the first one if none is)
+      const freeSide = (m, sides) => {
+        let best = sides[0], fewest = Infinity;
+        for (const sd of sides) {
+          const n = crossed(sd[0], sd[1], m);
+          if (n < fewest) [best, fewest] = [sd, n];
+          if (!n) break;
+        }
+        return best;
+      };
+      // x0 and x1 under the x axis, or above it where a curve covers them
       for (const [x, label] of [[0, range.labels[0]], [W, range.labels[1]]]) {
         ids.push(ea.addLine([P(x, plot.xAxisY - tick), P(x, plot.xAxisY + tick)]));
         const m = ea.measureText(label);
-        text(ox + x, oy + plot.xAxisY + tick + gap + m.height / 2, label, "center");
+        const off = tick + gap + m.height / 2;
+        const [cx, cy] = freeSide(m, [[x, plot.xAxisY + off], [x, plot.xAxisY - off]]);
+        text(ox + cx, oy + cy, label, "center");
       }
-      // y range next to the y axis
+      // y range left of the y axis, or right of it where a curve covers it
       for (const y of [plot.ylo, plot.yhi]) {
         if (plot.xAxisAtZero && Math.abs(y) < 1e-12) continue; // the x axis already says y = 0
         const py = plot.sy(y);
         ids.push(ea.addLine([P(plot.yAxisX - tick, py), P(plot.yAxisX + tick, py)]));
-        text(ox + plot.yAxisX - tick - gap, oy + py, formatNumber(y), "right");
+        const label = formatNumber(y), m = ea.measureText(label), off = tick + gap + m.width / 2;
+        const [cx] = freeSide(m, [[plot.yAxisX - off, py], [plot.yAxisX + off, py]]);
+        if (cx < plot.yAxisX) text(ox + plot.yAxisX - tick - gap, oy + py, label, "right");
+        else text(ox + plot.yAxisX + tick + gap, oy + py, label, "left");
       }
       // where the curves cross: a dot and its coordinates
       const cr = plot.crossings;
@@ -3027,7 +3073,7 @@ class FunctionPlotModal extends Modal {
 }
 
 ExcalidrawQoL.math = {
-  layoutTitle, brushWidth, brushValue, recognizeShape, buildSurface, parseRange3d, compileExpression, parseFunctions, parseRange, buildPlot, formatNumber, gamma, erf,
+  layoutTitle, segmentHitsBox, brushWidth, brushValue, recognizeShape, buildSurface, parseRange3d, compileExpression, parseFunctions, parseRange, buildPlot, formatNumber, gamma, erf,
   parseAST, toLatex, previewLatex, bracketEdit, LEGEND,
 };
 module.exports = ExcalidrawQoL;

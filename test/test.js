@@ -778,5 +778,17 @@ console.log("OK: scenarios 72-74 (3D surface) passed");
  r=mkEA({x:400,y:300});await m.p.insertPlot(m.p.findView(m.canvas),"sin(x)/x","(1, 10)");assert.ok(r.texts.some(t=>t[2]==="y = sin(x)/x"),"as typed");
  r=mkEA({x:400,y:300});await m.p.insertPlot(m.p.findView(m.canvas),"x*y","(0,1)");assert.ok(r.texts.some(t=>t[2]==="z = x*y"),"3D as typed")}
 console.log("OK: scenario 82 (formatted plot titles) passed");
+// 83 axis labels move to the side the curves leave free
+{const M=P.math;assert.ok(M.segmentHitsBox([0,0],[10,10],4,4,6,6));assert.ok(!M.segmentHitsBox([0,0],[10,0],4,4,6,6));assert.ok(M.segmentHitsBox([5,-50],[5,50],4,4,6,6),"a spike through the box");
+ m=await mk(fd);Object.assign(m.state(),{scrollX:0,scrollY:0,width:1000,height:800});
+ let r=mkEA({x:400,y:300});await m.p.insertPlot(m.p.findView(m.canvas),"if(x > 0.8, -0.1, 1)","(0, 1)");
+ const lab=(t)=>r.texts.find(q=>q[2]===t);assert.ok(lab("1")[1]<lab("0")[1]-16,"x1 above the axis, x0 still below: "+JSON.stringify([lab("0"),lab("1")]));
+ r=mkEA({x:400,y:300});await m.p.insertPlot(m.p.findView(m.canvas),"if(x < 0, 1, 0.5)","(-1, 1)");
+ const yl=r.texts.filter(q=>q[3]&&q[3].textAlign!=="center"&&/^[\d.]+$/.test(q[2]));
+ assert.equal(yl.find(q=>q[2]==="1")[3].textAlign,"left","y max right of the axis: the curve is on the left");
+ assert.equal(yl.find(q=>q[2]==="0.5")[3].textAlign,"right","y min stays left of the axis");
+ r=mkEA({x:400,y:300});await m.p.insertPlot(m.p.findView(m.canvas),"x^2","(-1, 2)");
+ assert.ok(r.texts.find(q=>q[2]==="2")[1]>r.texts.find(q=>q[2]==="4")[1],"nothing in the way: usual places")}
+console.log("OK: scenario 83 (axis labels avoid the curves) passed");
 console.log(`OK: scenarios 28-35 (integrals, derivatives, piecewise, sums, special, multi-curve) passed  [int ${tInt}ms, d(int) ${tD}ms]`);
 })().catch(e=>{console.error(e);process.exit(1)});
