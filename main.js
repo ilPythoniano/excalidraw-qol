@@ -120,6 +120,7 @@ const DEFAULT_SETTINGS = {
     arrowSizePx: 8,          // size of the axes arrow tips on screen (px)
     intersections: true,     // with several curves: mark where they cross, with the coordinates
     maxIntersections: 10,    // more crossings than this (e.g. sin and cos on a long range): none are marked
+    titleStyle: "formatted", // "formatted": the function above the plot as math (fractions, powers, roots), "text": as typed
   },
 };
 
@@ -883,6 +884,207 @@ const LATEX_FUNCS = {
   sinh: "\\sinh", cosh: "\\cosh", tanh: "\\tanh", exp: "\\exp", ln: "\\ln", log: "\\ln",
   log10: "\\log_{10}", log2: "\\log_{2}", min: "\\min", max: "\\max", gamma: "\\Gamma", u: "u",
 };
+// ---------- formulas laid out with Excalidraw elements (texts and lines) ----------
+// A box is { w, a, d, items }: width, height above and below the baseline, and what to draw, with
+// coordinates from the left end of the baseline (y grows downwards). Text items: { kind: "text", x, y
+// (top), text, size, h }; line items: { kind: "line", pts, w (line width) }.
+const TITLE_FUNCS = { asin: "arcsin", acos: "arccos", atan: "arctan", log: "ln", gamma: "\u0393", log10: "log\u2081\u2080", log2: "log\u2082" };
+const MATH_CMP = { "<": "<", "<=": "\u2264", ">": ">", ">=": "\u2265", "==": "=", "!=": "\u2260" };
+const MATH_BASELINE = 0.78; // the baseline sits at 78% of a text box, from its top
+
+function layoutMath(node, size, measure) {
+  const bounds = (items) => {
+    let top = 0, bot = 0;
+    for (const it of items) {
+      if (it.kind === "text") {
+        top = Math.min(top, it.y);
+        bot = Math.max(bot, it.y + it.h);
+      } else {
+        for (const [, y] of it.pts) {
+          top = Math.min(top, y - it.w / 2);
+          bot = Math.max(bot, y + it.w / 2);
+        }
+      }
+    }
+    return { a: -top, d: bot };
+  };
+  const pack = (w, items) => ({ w, ...bounds(items), items });
+  const move = (b, dx, dy) => b.items.map((it) => it.kind === "text"
+    ? { ...it, x: it.x + dx, y: it.y + dy }
+    : { ...it, pts: it.pts.map(([x, y]) => [x + dx, y + dy]) });
+  const T = (text, s) => {
+    const m = measure(text, s);
+    return pack(m.w, [{ kind: "text", x: 0, y: -m.h * MATH_BASELINE, text, size: s, h: m.h }]);
+  };
+  const row = (...bs) => {
+    let x = 0;
+    const items = [];
+    for (const b of bs) {
+      items.push(...move(b, x, 0));
+      x += b.w;
+    }
+    return pack(x, items);
+  };
+  const space = (k, s) => ({ w: k * s, a: 0, d: 0, items: [] });
+  // an operator with room around it (spaces are not put inside texts: Excalidraw may trim them)
+  const op = (sym, s, k = 0.22) => row(space(k, s), T(sym, s), space(k, s));
+  const axis = (s) => 0.3 * s; // fraction bars sit this high above the baseline
+  const lw = (s) => 0.06 * s;
+  const small = (s) => Math.max(0.6 * size, 0.85 * s); // inside fractions
+  const script = (s) => Math.max(0.5 * size, 0.68 * s); // exponents and limits
+
+  const frac = (num, den, s, bar = true) => {
+    const pad = 0.12 * s, gap = 0.2 * s, ax = axis(s);
+    const w = Math.max(num.w, den.w) + 2 * pad;
+    const items = [...move(num, (w - num.w) / 2, -ax - gap - num.d), ...move(den, (w - den.w) / 2, -ax + gap + den.a)];
+    if (bar) items.push({ kind: "line", pts: [[0, -ax], [w, -ax]], w: lw(s) });
+    return pack(w, items);
+  };
+  const sup = (base, exp, s) => {
+    const rise = Math.max(0.42 * s, base.a - 0.55 * exp.a);
+    return pack(base.w + exp.w + 0.04 * s, [...base.items, ...move(exp, base.w + 0.04 * s, -rise)]);
+  };
+  // brackets: a character around one line, drawn with lines around something taller (a fraction)
+  const delim = (ch, b, s) => {
+    const t = T(ch, s);
+    if (b.a + b.d <= 1.05 * (t.a + t.d)) return t;
+    const top = -b.a - 0.05 * s, bot = b.d + 0.05 * s, H = bot - top, dw = 0.32 * s, mid = (top + bot) / 2;
+    let pts;
+    switch (ch) {
+      case "(": case ")": {
+        pts = [];
+        for (let i = 0; i <= 10; i++) {
+          const bulge = Math.sin((Math.PI * i) / 10);
+          pts.push([ch === "(" ? dw * (0.9 - 0.75 * bulge) : dw * (0.1 + 0.75 * bulge), top + (H * i) / 10]);
+        }
+        break;
+      }
+      case "|": pts = [[dw / 2, top], [dw / 2, bot]]; break;
+      case "\u230a": pts = [[dw * 0.3, top], [dw * 0.3, bot], [dw * 0.9, bot]]; break;
+      case "\u230b": pts = [[dw * 0.7, top], [dw * 0.7, bot], [dw * 0.1, bot]]; break;
+      case "\u2308": pts = [[dw * 0.9, top], [dw * 0.3, top], [dw * 0.3, bot]]; break;
+      case "\u2309": pts = [[dw * 0.1, top], [dw * 0.7, top], [dw * 0.7, bot]]; break;
+      default: // "{"
+        pts = [[dw * 0.9, top], [dw * 0.55, top + 0.06 * H], [dw * 0.5, mid - 0.08 * H], [dw * 0.1, mid],
+          [dw * 0.5, mid + 0.08 * H], [dw * 0.55, bot - 0.06 * H], [dw * 0.9, bot]];
+    }
+    return pack(dw, [{ kind: "line", pts, w: lw(s) }]);
+  };
+  const fenced = (b, s, l = "(", r = ")") => row(...[delim(l, b, s), space(0.04, s), b, space(0.04, s), r ? delim(r, b, s) : null].filter(Boolean));
+  const root = (c, s, index) => {
+    const top = -c.a - 0.18 * s, bot = c.d + 0.05 * s, H = bot - top;
+    const x0 = index ? Math.max(0, index.w - 0.15 * s) : 0;
+    const x1 = x0 + 0.62 * s, w = x1 + c.w + 0.12 * s;
+    const items = [
+      { kind: "line", pts: [[x0, bot - 0.4 * H], [x0 + 0.12 * s, bot - 0.47 * H], [x0 + 0.3 * s, bot], [x0 + 0.52 * s, top], [w, top]], w: lw(s) },
+      ...move(c, x1, 0),
+    ];
+    if (index) items.push(...move(index, 0, bot - 0.5 * H - index.d));
+    return pack(w, items);
+  };
+  const bigop = (sym, lo, hi, s, side) => {
+    const op = T(sym, 1.5 * s);
+    const dy = -axis(s) - (op.d - op.a) / 2; // centered on the fraction bar height
+    if (side) { // integral: limits on the right
+      const items = [...move(op, 0, dy), ...move(hi, op.w, dy - op.a + hi.a), ...move(lo, op.w, dy + op.d)];
+      return pack(op.w + Math.max(hi.w, lo.w), items);
+    }
+    const w = Math.max(op.w, hi.w, lo.w);
+    const items = [...move(op, (w - op.w) / 2, dy), ...move(hi, (w - hi.w) / 2, dy - op.a - 0.05 * s - hi.d),
+      ...move(lo, (w - lo.w) / 2, dy + op.d + 0.05 * s + lo.a)];
+    return pack(w, items);
+  };
+  const number = (v, s) => {
+    const m = /^(-?[\d.]+)e([+-]\d+)$/.exec(String(v));
+    return m ? row(T(`${m[1]}\u00b710`, s), sup(space(0, s), T(String(Number(m[2])), script(s)), s)) : T(String(v).replace("-", "\u2212"), s);
+  };
+
+  const L = (n, s) => {
+    const wrap = (c, min) => (prec(c) < min ? fenced(L(c, s), s) : L(c, s));
+    switch (n.type) {
+      case "num": return number(n.v, s);
+      case "var": return T(n.name, s);
+      case "const": return T({ pi: "\u03c0", e: "e", tau: "\u03c4" }[n.name], s);
+      case "paren": return L(n.a, s);
+      case "neg": return row(T("\u2212", s), wrap(n.a, 5));
+      case "fact": return row(wrap(n.a, 9), T("!", s));
+      case "or": return row(wrap(n.a, 1), op("\u2228", s), wrap(n.b, 2));
+      case "and": return row(wrap(n.a, 2), op("\u2227", s), wrap(n.b, 3));
+      case "cmp": return row(...n.args.flatMap((a, i) => (i ? [op(MATH_CMP[n.ops[i - 1]], s), wrap(a, 4)] : [wrap(a, 4)])));
+      case "bin": {
+        if (n.op === "+") return row(wrap(n.a, 4), op("+", s), wrap(n.b, 4));
+        if (n.op === "-") return row(wrap(n.a, 4), op("\u2212", s), wrap(n.b, 5));
+        if (n.op === "/") return frac(L(n.a, small(s)), L(n.b, small(s)), s);
+        if (n.op === "^") {
+          const base = unparen(n.a);
+          const fr = base.type === "bin" && base.op === "/";
+          const b = fr || prec(base) < 9 ? fenced(L(base, s), s) : L(base, s);
+          return sup(b, L(n.b, script(s)), s);
+        }
+        // product: the same rule as the preview for the dot
+        const bt = prec(n.b) < 5 ? paren(toLatex(n.b)) : toLatex(n.b);
+        const dot = !n.implicit || /^[\d.-]/.test(bt) || bt.startsWith("\\frac") || unparen(n.b).type === "neg";
+        return row(wrap(n.a, 5), dot ? op("\u00b7", s, 0.12) : space(0.08, s), wrap(n.b, 5));
+      }
+      case "ufn": return row(T(n.name + "\u2032".repeat(n.primes), s), fenced(L(n.arg, s), s));
+      case "call": {
+        const arg = (i) => L(n.args[i], s);
+        switch (n.name) {
+          case "sqrt": return root(arg(0), s);
+          case "cbrt": return root(arg(0), s, T("3", script(s)));
+          case "abs": return fenced(arg(0), s, "|", "|");
+          case "floor": return fenced(arg(0), s, "\u230a", "\u230b");
+          case "ceil": return fenced(arg(0), s, "\u2308", "\u2309");
+          case "fact": return row(wrap(n.args[0], 9), T("!", s));
+          case "binom": return fenced(frac(L(n.args[0], small(s)), L(n.args[1], small(s)), s, false), s);
+          case "mod": return row(wrap(n.args[0], 5), op("mod", s), wrap(n.args[1], 5));
+          case "exp": return sup(T("e", s), L(n.args[0], script(s)), s);
+          default: {
+            const args = [];
+            n.args.forEach((a, i) => args.push(...(i ? [T(",", s), space(0.2, s)] : []), L(a, s)));
+            return row(T(TITLE_FUNCS[n.name] || n.name, s), space(0.06, s), fenced(row(...args), s));
+          }
+        }
+      }
+      case "if": {
+        const rows = [[L(n.a, s), L(n.c, s)]];
+        if (n.b) rows.push([L(n.b, s), T("otherwise", s)]);
+        const c1 = Math.max(...rows.map((r) => r[0].w)), gap = 0.25 * s;
+        const items = [];
+        let y = 0, w = 0;
+        rows.forEach(([v, c], i) => {
+          if (i) y += rows[i - 1][0].d + gap + Math.max(v.a, c.a);
+          items.push(...move(v, 0, y), ...move(c, c1 + 1.2 * s, y));
+          w = Math.max(w, c1 + 1.2 * s + c.w);
+        });
+        const g = pack(w, items);
+        const shift = -axis(s) - (g.d - g.a) / 2;
+        const cases = pack(w, move(g, 0, shift));
+        return row(delim("{", { a: Math.max(cases.a, 1.2 * s), d: Math.max(cases.d, 0.6 * s) }, s), space(0.15, s), cases);
+      }
+      case "d": {
+        const sm = small(s);
+        return row(frac(T("d", sm), T(`d${n.v}`, sm), s), fenced(L(n.body, s), s));
+      }
+      case "int":
+        return row(bigop("\u222b", L(n.a, script(s)), L(n.b, script(s)), s, true), space(0.1, s), wrap(n.body, 5), space(0.15, s), T(`d${n.v}`, s));
+      default: { // sum, prod
+        const sc = script(s);
+        const lo = row(T(n.v, sc), T("=", sc), L(n.a, sc));
+        return row(bigop(n.type === "sum" ? "\u03a3" : "\u03a0", lo, L(n.b, sc), s, false), space(0.1, s), wrap(n.body, 5));
+      }
+    }
+  };
+  return { layout: (n) => L(n, size), row, T, op };
+}
+
+// The title of a plot laid out as math: "f(x) = ..." / "y = ..." / "z = ...".
+function layoutTitle(fn, size, measure) {
+  const { layout, row, T, op } = layoutMath(null, size, measure);
+  const lhs = fn.name ? `${fn.name}(${fn.v})` : fn.is3d ? "z" : "y";
+  return row(T(lhs, size), op("=", size, 0.3), layout(fn.ast));
+}
+
 const LATEX_CMP = { "<": "<", "<=": "\\le", ">": ">", ">=": "\\ge", "==": "=", "!=": "\\ne" };
 // binding strength, used to decide where parentheses are needed
 function prec(n) {
@@ -1071,7 +1273,7 @@ function parseFunctions(src) {
   }
   // 3D: only the surface is drawn, the named functions are its helpers
   const shown = items.some((it) => it.is3d) ? items.filter((it) => it.is3d) : items;
-  return shown.map((it) => ({ src: it.body, title: it.title, name: it.name, f: it.f, is3d: !!it.is3d }));
+  return shown.map((it) => ({ src: it.body, title: it.title, name: it.name, v: it.v, ast: it.ast, f: it.f, is3d: !!it.is3d }));
 }
 
 // "x = (-2, 2), y = (0, 1)" -> both ranges; just "(-2, 2)" -> the same range for x and y
@@ -2220,6 +2422,12 @@ class ExcalidrawQoL extends Plugin {
         `x \u2208 [${range.x.labels.join(", ")}],  y \u2208 [${range.y.labels.join(", ")}],  z \u2208 [${formatNumber(surf.zlo)}, ${formatNumber(surf.zhi)}]`];
       let y = oy - gap * 3;
       for (let i = lines.length - 1; i >= 0; i--) {
+        const box = i === 0 && s2.titleStyle !== "text" ? this.mathBox(ea, fn) : null;
+        if (box) {
+          ids.push(...this.drawMath(ea, box, ox, y - box.d));
+          y -= box.a + box.d + gap / 2;
+          continue;
+        }
         const m = ea.measureText(lines[i]);
         ids.push(ea.addText(ox, y - m.height, lines[i], { textAlign: "left" }));
         y -= m.height;
@@ -2227,6 +2435,40 @@ class ExcalidrawQoL extends Plugin {
     }
     ea.addToGroup(ids);
     await ea.addElementsToView(false, true, true);
+  }
+
+  // the title of fn laid out as math at the current font size, or null (then it is written as typed)
+  mathBox(ea, fn) {
+    if (!fn.ast) return null;
+    const size = ea.style.fontSize;
+    try {
+      return layoutTitle(fn, size, (t, sz) => {
+        ea.style.fontSize = sz;
+        const m = ea.measureText(t);
+        return { w: m.width, h: m.height };
+      });
+    } catch (_) {
+      return null;
+    } finally {
+      ea.style.fontSize = size;
+    }
+  }
+
+  // draw a math box with its baseline starting at (x, y); returns the ids
+  drawMath(ea, box, x, y) {
+    const { fontSize, strokeWidth } = ea.style;
+    const ids = [];
+    for (const it of box.items) {
+      if (it.kind === "text") {
+        ea.style.fontSize = it.size;
+        ids.push(ea.addText(x + it.x, y + it.y, it.text, { textAlign: "left" }));
+      } else {
+        ea.style.strokeWidth = it.w;
+        ids.push(ea.addLine(it.pts.map(([px, py]) => [x + px, y + py])));
+      }
+    }
+    Object.assign(ea.style, { fontSize, strokeWidth });
+    return ids;
   }
 
   // last pen/mouse position if it is on screen, otherwise the middle of the screen
@@ -2616,11 +2858,17 @@ class ExcalidrawQoL extends Plugin {
       // the functions above the plot, one per line, each in its curve's color
       let y = oy - ext - gap;
       for (let i = fns.length - 1; i >= 0; i--) {
-        const title = fns[i].title;
-        const m = ea.measureText(title);
         ea.style.strokeColor = curveColor(i);
-        text(ox + plot.yAxisX + tick + gap, y - m.height / 2, title, "left");
-        y -= m.height;
+        const x = ox + plot.yAxisX + tick + gap;
+        const box = s.titleStyle === "text" ? null : this.mathBox(ea, fns[i]);
+        if (box) {
+          ids.push(...this.drawMath(ea, box, x, y - box.d));
+          y -= box.a + box.d + gap / 2;
+        } else {
+          const m = ea.measureText(fns[i].title);
+          text(x, y - m.height / 2, fns[i].title, "left");
+          y -= m.height;
+        }
       }
       ea.style.strokeColor = color;
     }
@@ -2779,7 +3027,7 @@ class FunctionPlotModal extends Modal {
 }
 
 ExcalidrawQoL.math = {
-  brushWidth, brushValue, recognizeShape, buildSurface, parseRange3d, compileExpression, parseFunctions, parseRange, buildPlot, formatNumber, gamma, erf,
+  layoutTitle, brushWidth, brushValue, recognizeShape, buildSurface, parseRange3d, compileExpression, parseFunctions, parseRange, buildPlot, formatNumber, gamma, erf,
   parseAST, toLatex, previewLatex, bracketEdit, LEGEND,
 };
 module.exports = ExcalidrawQoL;

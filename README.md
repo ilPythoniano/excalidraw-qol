@@ -186,6 +186,10 @@ The plot appears where your pen or mouse last was (or in the middle of the scree
 - the curve, in your current stroke color,
 - labels for x0 and x1, the lowest and highest y, and the function itself.
 
+The function above the plot is written as math, like in the dialog preview: real fractions, raised exponents, square roots, |absolute values|, integrals and sums with their limits, and braces for `if(...)`. It is made of normal Excalidraw texts and lines in the drawing's font and the curve's color, grouped with the plot (no extra files). To get it as you typed it (`y = sin(x)/x`), set `titleStyle` to `"text"` in [Settings](#settings).
+
+![A plot whose title is written as math: a fraction with sin(x) over tan of x raised to a fraction](img/function_lat.png)
+
 To draw several functions on the same axes, separate them with `;`, for example `sin(x); d(sin(x))`. The first one uses your pen color, the others the other preset colors, and each label has the color of its curve.
 
 With several functions you can also:
@@ -429,6 +433,7 @@ Up to version 1.6 `longPressMs` and `maxMovementPx` were in `colorMenu`: they ar
 | `arrowSizePx` | `8` | Size of the arrow tips of the axes on screen. |
 | `intersections` | `true` | With several curves, mark where they cross with a dot and the coordinates. |
 | `maxIntersections` | `10` | If there are more crossings than this, none are marked. |
+| `titleStyle` | `"formatted"` | How the function is written above the plot: `"formatted"` as math (fractions, exponents, roots), `"text"` as you typed it. Also for 3D surfaces. |
 
 ### `plot3d`
 

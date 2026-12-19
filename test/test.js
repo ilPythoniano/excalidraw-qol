@@ -563,7 +563,7 @@ assert.equal(r.lines.length,4+1+4,"2 axes + 2 tips + curve + 4 ticks");
 assert.equal(r.groups.length,1);assert.equal(r.groups[0].length,r.lines.length+r.arrows.length+r.texts.length,"everything grouped");
 assert.equal(r.style.strokeColor,"#e03131");assert.equal(r.style.roughness,0);assert.equal(r.style.fontFamily,5);
 const allX=curveLines()[0].map(p=>p[0]);near(Math.min(...allX),400-120,"curve left = pointer - width/2");near(Math.max(...allX),400+120,"curve right");
-assert.ok(r.texts.some(t=>t[2]==="y = sin(x)")&&r.texts.some(t=>t[2]==="2pi")&&r.texts.some(t=>t[2]==="0"),"labels");
+assert.ok(r.texts.map(t=>t[2]).join("").includes("y=sin(x)")&&r.texts.some(t=>t[2]==="2pi")&&r.texts.some(t=>t[2]==="0"),"labels");
 r=mkEA({x:5000,y:5000});await m.p.insertPlot(view,"x^2","(0,1)");near(Math.min(...curveLines()[0].map(p=>p[0])),500-120,"off-screen pointer -> screen center");
 m.state().zoom={value:2};r=mkEA({x:400,y:300});const ws=[];{const e0=global.window.ExcalidrawAutomate.getAPI();const al=e0.addLine;e0.addLine=(pts)=>{ws.push([pts.length,e0.style.strokeWidth]);return al(pts)}}
 await m.p.insertPlot(view,"x^2","(0,1)");near(Math.max(...curveLines()[0].map(p=>p[0]))-Math.min(...curveLines()[0].map(p=>p[0])),120,"size divided by zoom");
@@ -615,7 +615,9 @@ r=mkEA({x:400,y:300});const colors=[];const realAdd=null;
 {const ea0=global.window.ExcalidrawAutomate.getAPI();const addLine=ea0.addLine,addText=ea0.addText;ea0.addLine=(pts)=>{colors.push(["line",ea0.style.strokeColor,pts.length]);return addLine(pts)};ea0.addText=(x,y,t)=>{colors.push(["text",ea0.style.strokeColor,t]);return addText(x,y,t)}}
 await m.p.insertPlot(m.p.findView(m.canvas),"sin(x); d(sin(x)); -sin(x)","(0, 2pi)");
 const curveCols=colors.filter(c=>c[0]==="line"&&c[2]>3).map(c=>c[1]);assert.deepEqual([...new Set(curveCols)],["#2f9e44","#1e1e1e","#e03131"],"pen color, then other presets");
-const titles=colors.filter(c=>c[0]==="text"&&c[2].startsWith("y = "));assert.deepEqual(titles.map(t=>[t[2],t[1]]).sort(),[["y = -sin(x)","#e03131"],["y = d(sin(x))","#1e1e1e"],["y = sin(x)","#2f9e44"]].sort());
+{const groups=[];colors.forEach((c,k)=>{const nx=colors.slice(k+1).find(q=>q[0]==="text");if(c[0]==="text"&&c[2]==="y"&&nx&&nx[2]==="=")groups.push({t:"",cols:new Set()});const g=groups.at(-1);if(g&&(c[0]==="text"||c[2]===2)){if(c[0]==="text")g.t+=c[2];g.cols.add(c[1])}});
+ const titles=groups.slice(0,3).map(g=>{assert.equal(g.cols.size,1,"one color per title: "+g.t);return [g.t,[...g.cols][0]]});
+ assert.deepEqual(titles.sort(),[["y=−sin(x)","#e03131"],["y=ddx(sin(x))","#1e1e1e"],["y=sin(x)","#2f9e44"]].sort(),JSON.stringify(titles))}
 // 35 heavy input stays reasonable
 let t0=Date.now();B(C("int(sin(t)/t, 0, x)"),-20,20,{width:240,height:160,samples:400});const tInt=Date.now()-t0;
 t0=Date.now();B(C("d(int(e^(-t^2), 0, x))"),-3,3,{width:240,height:160,samples:400});const tD=Date.now()-t0;
@@ -697,11 +699,11 @@ err(()=>PF("f(t)=x"),/x can't be used here/);
 // 68 drawn: a dot in the pen color and "(x, y)" next to it; too many -> none; setting off -> none
 {m=await mk(fd);Object.assign(m.state(),{scrollX:0,scrollY:0,width:1000,height:800,currentItemStrokeColor:"#2f9e44"});const vw=m.p.findView(m.canvas);
  let r=mkEA({x:400,y:300});await m.p.insertPlot(vw,"x^2; x+2","(-3, 3)");assert.equal(r.dots.length,2);assert.equal(r.dots[0][3].backgroundColor,"#2f9e44");
- assert.ok(r.texts.some(q=>q[2]==="(-1, 1)")&&r.texts.some(q=>q[2]==="(2, 4)"));assert.ok(r.texts.some(q=>q[2]==="y = x^2"));
+ assert.ok(r.texts.some(q=>q[2]==="(-1, 1)")&&r.texts.some(q=>q[2]==="(2, 4)"));assert.ok(r.texts.map(q=>q[2]).join("").includes("y=x2"),"formatted title: x with a raised 2");
  r=mkEA({x:400,y:300});await m.p.insertPlot(vw,"sin(x); cos(x)","(0, 40)");assert.equal(r.dots.length,0,"13 crossings > 10");
  m.p.settings.functionPlot.intersections=false;r=mkEA({x:400,y:300});await m.p.insertPlot(vw,"x^2; x+2","(-3, 3)");assert.equal(r.dots.length,0);
  r=mkEA({x:400,y:300});m.p.settings.functionPlot.intersections=true;await m.p.insertPlot(vw,"f(x)=x^3-3x; f'(x)","(-2, 2)");
- assert.ok(r.texts.some(q=>q[2]==="f(x) = x^3-3x")&&r.texts.some(q=>q[2]==="y = f'(x)"),"titles");assert.ok(r.dots.length>=2)}
+ {const j=r.texts.map(q=>q[2]).join("");assert.ok(j.includes("f(x)=x3−3x")&&j.includes("y=f′(x)"),"titles: "+j)}assert.ok(r.dots.length>=2)}
 console.log("OK: scenarios 63-68 (named functions, derivatives, intersections) passed");
 // 72-74 3D surface z = f(x, y)
 {const M=P.math;
@@ -738,7 +740,7 @@ console.log("OK: scenarios 63-68 (named functions, derivatives, intersections) p
  for(const l of quads){assert.deepEqual(l[0],l[4],"closed")}
  const qe=Object.values(r.els).filter(e=>e.polygon);assert.equal(qe.length,576,"filled");assert.ok(qe.every(e=>e.bg==="#121212"&&e.sw===1));
  assert.equal(r.lines.length,576+6,"3 axes + 3 tips");assert.equal(r.style.strokeColor,"#e03131");
- assert.ok(["x","y","z"].every(n=>r.texts.some(t=>t[2]===n)));assert.ok(r.texts.some(t=>t[2]==="z = sin(x)*cos(y)"));
+ assert.ok(["x","y","z"].every(n=>r.texts.some(t=>t[2]===n)));assert.ok(r.texts.map(t=>t[2]).join("").includes("z=sin(x)·cos(y)"));
  assert.ok(r.texts.some(t=>/x ∈ \[-3, 3\], {2}y ∈ \[-3, 3\], {2}z ∈ \[-0.997, 0.997\]/.test(t[2])),r.texts.map(t=>t[2]).join("|"));
  assert.equal(r.groups.length,1);assert.equal(r.groups[0].length,r.lines.length+r.texts.length);
  const qx=quads.flatMap(l=>l.map(p=>p[0]));nearS((Math.min(...qx)+Math.max(...qx))/2,400,"centered on the pen");assert.ok(Math.max(...qx)-Math.min(...qx)<=260+1e-6);
@@ -750,5 +752,31 @@ console.log("OK: scenarios 63-68 (named functions, derivatives, intersections) p
  m=await mk(fd,{files:{"PLUGIN/settings.json":JSON.stringify({plot3d:{grid:6}})}});Object.assign(m.state(),{scrollX:0,scrollY:0,width:1000,height:800});
  r=mkEA({x:400,y:300});await m.p.insertPlot(m.p.findView(m.canvas),"x+y","(0,1)");assert.equal(r.lines.filter(l=>l.length===5).length,36,"grid from settings")}
 console.log("OK: scenarios 72-74 (3D surface) passed");
+// 82 plot titles laid out as math (fractions, powers, roots), or as typed with titleStyle "text"
+{const M=P.math;const meas=(t,s)=>({w:t.length*0.55*s,h:1.25*s});const title=(src,i=0)=>M.layoutTitle(M.parseFunctions(src)[i],20,meas);
+ const texts=(b)=>b.items.filter(i=>i.kind==="text"),lines=(b)=>b.items.filter(i=>i.kind==="line"),find=(b,t)=>texts(b).find(i=>i.text===t);
+ let b=title("sin(x)/x");assert.deepEqual(texts(b).map(i=>i.text),["y","=","sin","(","x",")","x"]);
+ const bar=lines(b).find(l=>l.pts.length===2);assert.ok(bar,"fraction bar");const by=bar.pts[0][1];
+ const [num,den]=texts(b).filter(i=>i.text==="x");assert.ok(num.y+num.h<=by+1e-9&&den.y>=by-1e-9,"numerator above the bar, denominator below");
+ assert.ok(find(b,"sin").size<20,"smaller inside the fraction");assert.ok(by<0,"bar above the baseline");
+ b=title("x^2+1");const x=find(b,"x"),two=find(b,"2");assert.ok(two.size<x.size,"exponent smaller");assert.ok(two.y+two.h*0.78<x.y+x.h*0.78-5,"exponent raised");
+ b=title("sqrt(x+1)");assert.equal(lines(b).find(l=>l.pts.length===5).pts.length,5,"radical sign");
+ b=title("(1/x)^2");const parens=lines(b).filter(l=>l.pts.length===11);assert.equal(parens.length,2,"tall brackets drawn around a fraction");
+ assert.ok(!texts(b).some(i=>i.text==="("),"no small ( around a fraction");
+ b=title("if(x<0, -x, x^2)");assert.ok(lines(b).some(l=>l.pts.length===7),"brace for cases");assert.ok(find(b,"otherwise"));
+ b=title("int(sin(t)/t, 0, x)");assert.ok(find(b,"∫")&&find(b,"dt"));b=title("sum(x^k, k, 0, 10)");assert.ok(find(b,"Σ")&&find(b,"10"));
+ b=title("f(x)=x^3; f''(x)",1);assert.equal(texts(b)[0].text,"y");assert.ok(find(b,"f′′"));b=title("f(x)=x^3; f(x)");assert.equal(texts(b)[0].text,"f(x)");
+ assert.equal(texts(M.layoutTitle(M.parseFunctions("x*y")[0],20,meas))[0].text,"z");
+ for(const src of ["sin(x)/tan(x+3)","x^2-3x+1","abs(x)*2","1.5e-7*x","a(x)=x; mod(a(x), 2) < 1 and x > 0"])for(const fn of M.parseFunctions(src))for(const it of texts(M.layoutTitle(fn,20,meas)))assert.equal(it.text,it.text.trim(),"no spaces inside texts: "+JSON.stringify(it.text));
+ // in the drawing: pieces in the curve color, grouped with the plot; "text" keeps the old title
+ m=await mk(fd);const vw=m.p.findView(m.canvas);Object.assign(m.state(),{scrollX:0,scrollY:0,width:1000,height:800,currentItemStrokeColor:"#e03131"});
+ let r=mkEA({x:400,y:300});await m.p.insertPlot(vw,"sin(x)/x","(1, 10)");
+ assert.ok(!r.texts.some(t=>t[2]==="y = sin(x)/x"),"formatted by default");assert.ok(r.texts.some(t=>t[2]==="sin"));
+ assert.equal(r.groups[0].length,r.lines.length+r.arrows.length+r.texts.length+r.dots.length,"title grouped with the plot");
+ const top=Math.min(...r.lines.filter(l=>l.length>3).flatMap(l=>l.map(p=>p[1])));assert.ok(r.texts.find(t=>t[2]==="sin")[1]<top,"title above the curve");
+ m=await mk(fd,{files:{"PLUGIN/settings.json":JSON.stringify({functionPlot:{titleStyle:"text"}})}});Object.assign(m.state(),{scrollX:0,scrollY:0,width:1000,height:800});
+ r=mkEA({x:400,y:300});await m.p.insertPlot(m.p.findView(m.canvas),"sin(x)/x","(1, 10)");assert.ok(r.texts.some(t=>t[2]==="y = sin(x)/x"),"as typed");
+ r=mkEA({x:400,y:300});await m.p.insertPlot(m.p.findView(m.canvas),"x*y","(0,1)");assert.ok(r.texts.some(t=>t[2]==="z = x*y"),"3D as typed")}
+console.log("OK: scenario 82 (formatted plot titles) passed");
 console.log(`OK: scenarios 28-35 (integrals, derivatives, piecewise, sums, special, multi-curve) passed  [int ${tInt}ms, d(int) ${tD}ms]`);
 })().catch(e=>{console.error(e);process.exit(1)});
